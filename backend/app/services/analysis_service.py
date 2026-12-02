@@ -351,10 +351,10 @@ class AnalysisService:
                 or not setup.get("zone_proof")
                 or not setup.get("counter_setup")
                 or int(setup.get("setup_quality_score", 0) or 0) <= 0
-                or (action in ("BUY", "SELL") and (risk_pips_val > 125.0 or risk_pips_val < 28.0 or tp1_pips_val < 55.0))
+                or (action in ("BUY", "SELL") and (risk_pips_val > 50.5 or risk_pips_val < 29.5 or tp1_pips_val < 42.0))
             ):
                 should_regenerate = True
-                reason = "Kalibrasi setup ke Key-Zone Sniper 7-TF (Zona Reaksi Asli, SL Adaptif ATR, TP1–TP3, & Bukti Zona)."
+                reason = "Kalibrasi ulang setup ke batas MM ketat (SL wajib 30–50 pips, Key-Zone 7-TF, TP1–TP3)."
 
             # --- 1. EVALUATE SELL SETUP (STRICTLY LOCKED / PATEN UNTIL SL, TP3, TRAILING EXIT, OR INVALIDATION) ---
             elif action == "SELL":

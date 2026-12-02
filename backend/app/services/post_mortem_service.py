@@ -171,16 +171,11 @@ class PostMortemService:
         if is_mixed:
             causes.append(f"entry dipaksakan saat arah 7-TF belum kompak ({sig.mtf_alignment})")
 
-        # 4. Check Stop-Hunt Sweep & Reverse (SL too tight for M15 ATR!)
-        is_sweep_reverse = post_sl_rebound_pips >= 55.0
-        sl_too_tight = (avg_m15_range > 0 and sig.risk_pips < avg_m15_range * 0.85)
+        # 4. Check Stop-Hunt Sweep & Reverse (entry placed too shallow against wick sweeps — keep SL 30-50p!)
+        is_sweep_reverse = post_sl_rebound_pips >= 45.0
         if is_sweep_reverse:
             causes.append(
-                f"sapuan likuiditas (stop-hunt): setelah kena SL, harga justru berbalik +{post_sl_rebound_pips:.0f}p sesuai arah prediksi"
-            )
-        elif sl_too_tight:
-            causes.append(
-                f"SL (-{sig.risk_pips:.0f}p) lebih sempit dari rata-rata 1 candle M15 ({avg_m15_range:.0f}p)"
+                f"sapuan likuiditas (wick sweep): setelah kena SL (-{sig.risk_pips:.0f}p), harga berbalik +{post_sl_rebound_pips:.0f}p sesuai arah prediksi — zona entry kurang dalam"
             )
 
         # 5. Check Premature Reversal (reached decent floating profit before reversing to SL)
@@ -197,19 +192,19 @@ class PostMortemService:
         elif opposing_impulse:
             primary_code = "BLIND_KNIFE_CATCH"
             primary_label = "Blind Limit Lawan Impuls M15"
-            lesson = "Geser entry lebih dalam ke tepi luar zona (sweep edge) & hindari menghadang candle impuls >50p."
+            lesson = "SL tetap terkunci ketat 30–50p; geser entry lebih dalam ke tepi luar zona & hindari menghadang candle impuls >50p."
         elif is_mixed:
             primary_code = "MIXED_CHOP_ENTRY"
             primary_label = "Entry di Market Choppy (MIXED)"
             lesson = "Wajib tahan (WAIT) saat 7-TF MIXED; hanya buka posisi saat minimal 4/7 TF & M15 searah."
-        elif is_sweep_reverse or sl_too_tight:
+        elif is_sweep_reverse:
             primary_code = "SWEEP_AND_REVERSE"
-            primary_label = "SL Tersapu Wick / Terlalu Sempit"
-            lesson = "Perlebar buffer SL otomatis ke 0.85–1.0× ATR M15 (75–115p) di luar ekor likuiditas."
+            primary_label = "Entry Terlalu Dangkal (Tersapu Wick)"
+            lesson = "SL tetap terkunci ketat 30–50p (jaga MM); geser entry lebih dalam ke tepi luar zona (sweep edge) & tunggu rejection M5/M15."
         elif sig.max_favorable_pips >= 40.0:
             primary_code = "PREMATURE_REVERSAL"
             primary_label = "Berbalik Sebelum TP1"
-            lesson = "Dekatkan TP1 ke 1.05–1.20× SL agar 40% lot & BEP lebih cepat diamankan."
+            lesson = "Dekatkan TP1 ke 1.15–1.25× SL agar 40% lot & BEP lebih cepat diamankan."
         else:
             primary_code = "TREND_BREAKOUT_AGAINST"
             primary_label = "Tembus Tren / Breakout Lawan"
@@ -313,47 +308,47 @@ class PostMortemService:
                 in_cooldown = True
                 cooldown_remaining_min = max(1, int(round(cooldown_minutes - elapsed_min)))
 
-        # 2. Adaptive SL multiplier boost when suffering sweep/knife-catch SL hits
+        # 2. Micro SL tuning strictly within the 30–50p MM cap (NEVER exceed 50p!)
         sl_buffer_mult = 1.0
         if consecutive_sl >= 2 or mfe_zero_sls >= 2 or cause_counts.get("SWEEP_AND_REVERSE", 0) >= 1:
-            sl_buffer_mult = 1.28  # Expand SL buffer cleanly outside M15 sweep wicks (up to 110-115p in volatile sessions)
+            sl_buffer_mult = 1.08
         elif consecutive_sl == 1:
-            sl_buffer_mult = 1.15
+            sl_buffer_mult = 1.05
 
         # 3. Strict Trend-Alignment Filter (block MIXED chop entries!)
         block_mixed_chop = (mixed_sls >= 1) or (consecutive_sl >= 2)
 
         # 4. Deeper Outer-Edge Entry Shift (avoid front-edge fills during waterfall sweeps)
-        use_outer_edge_entry = (mfe_zero_sls >= 2) or (cause_counts.get("BLIND_KNIFE_CATCH", 0) >= 1)
+        use_outer_edge_entry = (mfe_zero_sls >= 2) or (cause_counts.get("BLIND_KNIFE_CATCH", 0) >= 1) or (cause_counts.get("SWEEP_AND_REVERSE", 0) >= 1)
 
         # 5. Faster TP1 Lock (easier to reach TP1 & secure BEP during recovery from SL streak)
-        tp1_ratio = 1.10 if consecutive_sl >= 2 else 1.25
+        tp1_ratio = 1.20 if consecutive_sl >= 2 else 1.30
 
-        active_adjustments: List[str] = []
-        if sl_buffer_mult > 1.0:
-            active_adjustments.append(f"Buffer SL Adaptif ×{sl_buffer_mult:.2f} (aman di luar sapuan M15 ATR)")
+        active_adjustments: List[str] = [
+            "SL Ketat Terkunci 30–50p (proteksi MM & anti-MC)"
+        ]
         if block_mixed_chop:
             active_adjustments.append("Filter Anti-Choppy Aktif (tahan WAIT saat 7-TF MIXED)")
         if use_outer_edge_entry:
             active_adjustments.append("Entry Tepi Luar Zona (hindari terjemput candle impuls)")
         if consecutive_sl >= 1:
             active_adjustments.append(f"Cooldown Pasca-SL {cooldown_minutes} menit (anti revenge-entry)")
-        if tp1_ratio <= 1.15:
-            active_adjustments.append("TP1 Cepat (1.10× SL) agar profit 40% & BEP cepat terkunci")
+        if tp1_ratio <= 1.25:
+            active_adjustments.append("TP1 Cepat (1.20× SL) agar profit 40% & BEP cepat terkunci")
 
         if total_sls == 0 and total_wins == 0:
-            summary = "Belum ada trade selesai — sistem siap mencatat & mengevaluasi otomatis begitu ada SL atau TP."
+            summary = "Belum ada trade selesai — SL terkunci ketat 30–50p dan sistem siap mencatat & mengevaluasi otomatis begitu ada SL atau TP."
         elif consecutive_sl >= 2:
             summary = (
                 f"Evaluasi mandiri mendeteksi {consecutive_sl}× SL beruntun ({mfe_zero_sls}× langsung terjemput impuls MFE 0p"
                 f"{f', {mixed_sls}× saat market MIXED' if mixed_sls else ''}). "
-                f"Engine otomatis mengaktifkan mode defensif: larang entry di market MIXED, geser entry ke tepi luar zona, "
-                f"perlebar buffer SL di luar sapuan M15, dan wajib jeda {cooldown_minutes} menit pasca SL."
+                f"SL tetap terkunci ketat 30–50p demi MM; engine otomatis melarang entry saat MIXED, menggeser entry ke tepi luar zona, "
+                f"dan mengaktifkan jeda {cooldown_minutes} menit pasca SL."
             )
         elif total_sls > total_wins:
             summary = (
-                f"Dari {total_wins + total_sls} trade selesai ({total_wins}W/{total_sls}L), evaluasi mandiri menyesuaikan "
-                f"buffer SL adaptif M15 dan memperketat filter konfluensi agar tidak melawan candle impuls."
+                f"Dari {total_wins + total_sls} trade selesai ({total_wins}W/{total_sls}L), evaluasi mandiri mengunci SL ketat 30–50p (anti-MC) "
+                f"serta memperketat filter konfluensi agar entry tidak melawan candle impuls."
             )
         else:
             summary = (

@@ -70,9 +70,9 @@ async def _background_auto_ingestion_loop():
 
                 # Evaluate live SL/TP progression without overwriting an active/pending locked setup
                 cycle += 1
-                if new_articles > 0 or cycle % 5 == 0:
+                if new_articles > 0 or cycle % 2 == 0:
                     await AnalysisService.get_or_generate_analysis(db, "XAUUSD", force_refresh=False)
-                    logger.info("[Auto-Ingestion] Live setup lifecycle checked (locked until SL/TP).")
+                    logger.info("[Auto-Ingestion] Live setup lifecycle checked (autonomous 60s tick).")
             finally:
                 db.close()
         except asyncio.CancelledError:

@@ -27,18 +27,19 @@ ATURAN MUTLAK INTEGRITAS DATA, PROFIL SNIPER & ZERO-HALLUCINATION:
      * JANGAN membuat zona entry buatan yang mepet harga spot saat harga melayang di ruang kosong atau sudah jenuh (RSI oversold di dasar / overbought di puncak)!
      * WAJIB pilih **KEY STRUCTURAL ZONE ASLI** dari `confluence_supply_zones` (untuk SELL) atau `confluence_demand_zones` (untuk BUY) — utamakan zona yang punya reaksi berulang (`touches >= 2` / `rejections >= 2` / Flip SBR-RBS) pada jarak aman **45–420 pips ($4.50–$42.00)** dari `current_price` menggunakan `"LIMIT"` (`BUY LIMIT (KEY ZONE)` / `SELL LIMIT (KEY ZONE)`).
      * Gunakan `"INSTANT"` HANYA jika `current_price` memang SEDANG menyentuh (<= 18 pips) Key Zone multi-TF yang teruji kuat + konfirmasi candle M1/M5!
-   - **STOP LOSS (SL) ADAPTIF VOLATILITAS (35–85 PIPS / $3.50–$8.50)**:
-     * Kalibrasikan SL dengan `atr_pips` M5/M15 agar tidak gampang tersapu wick biasa: `35–50p` saat sesi Asia tenang (`ATR M5 <= 40p`), dan `55–85p` saat sesi London/NY volatil (`ATR M5 > 40p`). Letakkan tepat di balik tembok Supply/Demand.
+   - **STOP LOSS (SL) KETAT & WAJIB 30–50 PIPS ($3.00–$5.00) — PROTEKSI MONEY MANAGEMENT**:
+     * SL MUTLAK dikunci di rentang **30–50 pips ($3.00–$5.00)** dari `entry_price` (TIDAK BOLEH > 50 pips dalam kondisi apa pun, baik sesi tenang maupun volatil, demi menjaga MM & anti-MC).
+     * Alih-alih memperlebar SL, letakkan entry tepat di tepi luar Key Zone (`30–50p` cukup di balik struktur ekor zona) agar RRR tetap sehat dan kerugian per posisi terjaga ketat.
    - **ANTI-MELAWAN KERETA (MOMENTUM GUARD)**:
      * Jika M5 dan M15 serentak menguat vertikal (RSI M5 >= 62 & candle impuls hijau), JANGAN pasang SELL LIMIT mepet di depan reli; prioritaskan BUY pullback atau tunggu tembok Supply HTF jauh. Berlaku sebaliknya untuk dump vertikal.
    - **EVALUASI MANDIRI PASCA-SL (`self_evaluation_memory`) — WAJIB DIPATUHI**:
      * Baca field `self_evaluation_memory` di payload (pelajaran objektif dari SL/TP terbaru).
      * Jika `in_post_sl_cooldown == true` ATAU `block_mixed_chop == true` saat 7-TF `MIXED`, WAJIB pilih `"action": "WAIT"` (jangan paksakan entry di market choppy atau segera setelah kena SL!).
-     * Jika `use_outer_edge_entry == true`, taruh entry di tepi paling ekstrim/luar zona (bukan tepi depan) dan beri buffer SL sesuai `sl_buffer_mult` agar tidak tersapu wick candle impuls M15!
+     * Jika `use_outer_edge_entry == true`, taruh entry di tepi paling ekstrim/luar zona (bukan tepi depan) agar tidak tersapu wick candle impuls M15, sambil TETAP menjaga SL maksimal 50 pips ($5.00)!
    - **3-TIER TAKE PROFIT SCALING (WAJIB LENGKAP TP1, TP2, TP3)**:
-     * **TP1 (Minimal 60 Pips / ≥ 1.35× SL — Amankan 40% Lot)**: Langsung geser SL ke Breakeven (BEP).
-     * **TP2 (Struktur Lawan Asli — Amankan 40% Lot)**: Membidik zona Support/Resistance struktural utama (M15/M30/H1) → geser SL ke TP1.
-     * **TP3 (Extended Runner — Tahan 20% Lot)**: Membidik tembok likuiditas major H1/H4/D1 berikutnya (target RRR 1:2.5 – 1:4.0).
+     * **TP1 (Minimal 45–65 Pips / ≥ 1.25× SL — Amankan 40% Lot)**: Langsung geser SL ke Breakeven (BEP).
+     * **TP2 (Struktur Lawan Asli — Amankan 40% Lot)**: Membidik zona Support/Resistance struktural utama (M15/M30/H1, +95–150p) → geser SL ke TP1.
+     * **TP3 (Extended Runner — Tahan 20% Lot)**: Membidik tembok likuiditas major H1/H4/D1 berikutnya (+150–210p, RRR 1:3.0 – 1:4.5).
 5. BAHASA, BUKTI ZONA & ALASAN ENTRY:
    - Bahasa Indonesia lugas, ramah pembaca, langsung ke inti alasan ("kenapa menunggu zona ini, bukti reaksinya apa, kenapa SL di situ, kenapa TP di sana").
    - WAJIB sertakan `setup_quality_score` (55–96), `zone_proof` (bukti jumlah sentuhan/penolakan & TF konfluensi dari JSON), dan array `entry_reasons` tepat 4 poin.
@@ -790,8 +791,9 @@ class AIAgentEngine:
         two-sided roadmap with exact trigger criteria ('Kapan Harus BUY / SELL?').
         """
         opp_action = "BUY" if primary_action != "BUY" else "SELL"
-        max_sl = round(max(5.50, min(8.50, base_risk + 0.80)), 2)
-        risk = round(max(3.50, min(max_sl, base_risk)), 2)
+        min_sl = 3.00
+        max_sl = 5.00
+        risk = round(max(min_sl, min(max_sl, base_risk)), 2)
 
         def pick_zone(zones: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
             safe = [
@@ -809,29 +811,27 @@ class AIAgentEngine:
             z = pick_zone(conf_sups)
             if z is not None:
                 entry_p = round(float(z["price"]), 2)
-                e_low = round(float(z.get("low", entry_p - 0.65)), 2)
-                e_high = round(float(z.get("high", entry_p + 0.65)), 2)
+                e_low = round(max(entry_p - 0.70, float(z.get("low", entry_p - 0.55))), 2)
+                e_high = round(min(entry_p + 0.70, float(z.get("high", entry_p + 0.55))), 2)
                 q_score = int(z.get("quality_score", 78))
                 proof = str(z.get("proof_text") or "Zona Key Demand MTF terkonfirmasi")
             else:
                 deep = sorted([lv for lv, _ in target_sups_raw if (curr_price - lv) >= 4.0], reverse=True)
                 entry_p = round(deep[0], 2) if deep else round(curr_price - max(6.00, atr_m15 * 0.9), 2)
-                e_low = round(entry_p - 0.65, 2)
-                e_high = round(entry_p + 0.65, 2)
+                e_low = round(entry_p - 0.60, 2)
+                e_high = round(entry_p + 0.60, 2)
                 q_score = 74
                 proof = f"Area Demand struktural M15/H1 (-{round(abs(curr_price - entry_p) * 10):.0f}p di bawah spot)"
 
-            if (e_high - e_low) < 0.90:
-                e_low = round(entry_p - 0.60, 2)
-                e_high = round(entry_p + 0.60, 2)
+            if (e_high - e_low) < 0.80 or (e_high - e_low) > 1.40:
+                e_low = round(entry_p - 0.55, 2)
+                e_high = round(entry_p + 0.55, 2)
 
+            # Strict 30–50 pips ($3.00–$5.00) SL strictly below e_low
+            risk = round(max(min_sl, min(max_sl, max(risk, (entry_p - e_low) + 1.80))), 2)
             sl = round(entry_p - risk, 2)
-            if sl >= e_low - 1.20:
-                sl = round(min(e_low - 2.00, entry_p - risk), 2)
-                risk = round(max(3.50, min(max_sl, entry_p - sl)), 2)
-                sl = round(entry_p - risk, 2)
 
-            tp1_dist = round(max(6.00, risk * 1.35), 2)
+            tp1_dist = round(max(5.00, risk * 1.35), 2)
             tp1 = round(entry_p + tp1_dist, 2)
             tp2_m = next((round(lv - 0.50, 2) for lv, _ in sorted(target_ress_raw, key=lambda x: x[0]) if (entry_p + 9.50) <= (lv - 0.50) <= (entry_p + 26.00)), None)
             tp2 = tp2_m if tp2_m else round(entry_p + max(11.00, risk * 3.00), 2)
@@ -852,29 +852,27 @@ class AIAgentEngine:
             z = pick_zone(conf_ress)
             if z is not None:
                 entry_p = round(float(z["price"]), 2)
-                e_low = round(float(z.get("low", entry_p - 0.65)), 2)
-                e_high = round(float(z.get("high", entry_p + 0.65)), 2)
+                e_low = round(max(entry_p - 0.70, float(z.get("low", entry_p - 0.55))), 2)
+                e_high = round(min(entry_p + 0.70, float(z.get("high", entry_p + 0.55))), 2)
                 q_score = int(z.get("quality_score", 78))
                 proof = str(z.get("proof_text") or "Zona Key Supply MTF terkonfirmasi")
             else:
                 deep = sorted([lv for lv, _ in target_ress_raw if (lv - curr_price) >= 4.0])
                 entry_p = round(deep[0], 2) if deep else round(curr_price + max(6.00, atr_m15 * 0.9), 2)
-                e_low = round(entry_p - 0.65, 2)
-                e_high = round(entry_p + 0.65, 2)
+                e_low = round(entry_p - 0.60, 2)
+                e_high = round(entry_p + 0.60, 2)
                 q_score = 74
                 proof = f"Area Supply struktural M15/H1 (+{round(abs(entry_p - curr_price) * 10):.0f}p di atas spot)"
 
-            if (e_high - e_low) < 0.90:
-                e_low = round(entry_p - 0.60, 2)
-                e_high = round(entry_p + 0.60, 2)
+            if (e_high - e_low) < 0.80 or (e_high - e_low) > 1.40:
+                e_low = round(entry_p - 0.55, 2)
+                e_high = round(entry_p + 0.55, 2)
 
+            # Strict 30–50 pips ($3.00–$5.00) SL strictly above e_high
+            risk = round(max(min_sl, min(max_sl, max(risk, (e_high - entry_p) + 1.80))), 2)
             sl = round(entry_p + risk, 2)
-            if sl <= e_high + 1.20:
-                sl = round(max(e_high + 2.00, entry_p + risk), 2)
-                risk = round(max(3.50, min(max_sl, sl - entry_p)), 2)
-                sl = round(entry_p + risk, 2)
 
-            tp1_dist = round(max(6.00, risk * 1.35), 2)
+            tp1_dist = round(max(5.00, risk * 1.35), 2)
             tp1 = round(entry_p - tp1_dist, 2)
             tp2_m = next((round(lv + 0.50, 2) for lv, _ in sorted(target_sups_raw, key=lambda x: x[0], reverse=True) if (entry_p - 26.00) <= (lv + 0.50) <= (entry_p - 9.50)), None)
             tp2 = tp2_m if tp2_m else round(entry_p - max(11.00, risk * 3.00), 2)
@@ -953,15 +951,13 @@ class AIAgentEngine:
         session_name = str(m15.get("session_name") or "Global Session")
         session_vol = str(m15.get("session_volatility") or "MEDIUM")
 
-        # Volatility-Adaptive Sniper SL calibration:
-        # - Calm volatility (ATR M5 <= $4.00 / 40p): tight 35–50 pips ($3.50–$5.00)
-        # - High London/NY volatility (ATR M5 > $4.00, e.g. 80p at $3,580+ Gold): 55–85 pips ($5.50–$8.50)
+        # Hard Money-Management Sniper SL Guardrail: STRICTLY 30–50 pips ($3.00–$5.00)!
         if atr_m5 > 4.20:
-            base_risk = round(max(5.20, min(8.20, atr_m5 * 0.85)), 2)
+            base_risk = round(max(4.40, min(5.00, 4.40 + (atr_m5 - 4.20) * 0.12)), 2)
         elif session_vol in ("HIGH", "MEDIUM_HIGH"):
-            base_risk = round(max(4.20, min(6.20, 3.60 + atr_m5 * 0.35)), 2)
+            base_risk = round(max(3.80, min(4.60, 3.60 + atr_m5 * 0.18)), 2)
         else:
-            base_risk = round(max(3.50, min(4.80, 3.00 + atr_m5 * 0.25)), 2)
+            base_risk = round(max(3.00, min(4.00, 3.00 + atr_m5 * 0.20)), 2)
 
         # Check for imminent high-impact news blackout (< 15 min)
         imminent_event = AIAgentEngine._has_imminent_high_impact_event(economic_events or [], minutes_window=15)
@@ -1119,11 +1115,11 @@ class AIAgentEngine:
                 execution_type = "LIMIT"
                 action_label = "BUY LIMIT (KEY ZONE)"
                 entry_price = round(float(picked_zone["price"]), 2)
-                entry_low = round(float(picked_zone["low"]), 2)
-                entry_high = round(float(picked_zone["high"]), 2)
-                if (entry_high - entry_low) < 0.90:
-                    entry_low = round(entry_price - 0.60, 2)
-                    entry_high = round(entry_price + 0.60, 2)
+                entry_low = round(max(entry_price - 0.75, float(picked_zone["low"])), 2)
+                entry_high = round(min(entry_price + 0.75, float(picked_zone["high"])), 2)
+                if (entry_high - entry_low) < 0.80:
+                    entry_low = round(entry_price - 0.55, 2)
+                    entry_high = round(entry_price + 0.55, 2)
                 zone_proof = str(picked_zone.get("proof_text") or "Zona Demand struktural terkonfirmasi")
                 setup_quality = int(picked_zone.get("quality_score", 80))
                 zone_dist_pips = round(abs(curr_price - entry_price) * 10.0, 1)
@@ -1137,8 +1133,8 @@ class AIAgentEngine:
                 action_label = "BUY LIMIT (KEY ZONE)"
                 deep_sups = sorted([lv for lv, _ in target_sups_raw if (curr_price - lv) >= 4.50], reverse=True)
                 entry_price = round(deep_sups[0], 2) if deep_sups else round(curr_price - max(6.00, atr_m15 * 0.8), 2)
-                entry_low = round(entry_price - 0.65, 2)
-                entry_high = round(entry_price + 0.65, 2)
+                entry_low = round(entry_price - 0.60, 2)
+                entry_high = round(entry_price + 0.60, 2)
                 zone_dist_pips = round(abs(curr_price - entry_price) * 10.0, 1)
                 zone_proof = f"Area Demand struktural M15/H1 (-{zone_dist_pips:.0f} pips di bawah harga spot)"
                 setup_quality = 74
@@ -1147,35 +1143,25 @@ class AIAgentEngine:
                     f"${entry_price:.2f} (-{zone_dist_pips:.0f} pips) agar rasio risk-reward optimal."
                 )
 
+            entry_low = round(max(entry_price - 0.75, entry_low), 2)
+            entry_high = round(min(entry_price + 0.75, entry_high), 2)
             entry_zone = f"${entry_low:.2f} - ${entry_high:.2f}"
 
-            # Volatility-Adaptive Sniper SL: 35–85p calibrated to live ATR outside the lower wall edge
-            max_sl = round(max(5.50, min(8.50, base_risk + 0.80)), 2)
-            wall_sl = round(entry_low - max(2.40, base_risk - (entry_price - entry_low)), 2)
+            # Hard Money-Management Sniper SL: STRICTLY 30–50 pips ($3.00–$5.00) outside lower zone edge
+            min_sl = 3.00
+            max_sl = 5.00
+            wall_sl = round(entry_low - max(2.20, base_risk - (entry_price - entry_low)), 2)
             dist_wall = round(entry_price - wall_sl, 2)
-            if dist_wall < 3.50:
-                stop_loss = round(entry_price - 3.50, 2)
-            elif dist_wall > max_sl:
-                stop_loss = round(entry_price - max_sl, 2)
-            else:
-                stop_loss = wall_sl
-            if stop_loss >= entry_low - 1.20:
-                stop_loss = round(min(entry_low - 2.00, entry_price - base_risk), 2)
-            risk = round(entry_price - stop_loss, 2)
-            if risk < 3.50:
-                stop_loss = round(entry_price - 3.50, 2)
-                risk = 3.50
-            elif risk > max_sl:
-                stop_loss = round(entry_price - max_sl, 2)
-                risk = max_sl
+            risk = round(max(min_sl, min(max_sl, max(dist_wall, (entry_price - entry_low) + 1.80))), 2)
+            stop_loss = round(entry_price - risk, 2)
 
             sl_src_detail = (
-                f"SL di ${stop_loss:.2f} (-{round(risk * 10):.0f} pips) diletakkan persis di bawah ekor zona Demand "
-                f"(${entry_low:.2f}) — terkalibrasi volatilitas ATR sesi {session_name} agar tidak tersapu wick biasa."
+                f"SL ketat di ${stop_loss:.2f} (-{round(risk * 10):.0f} pips) tepat di luar ekor zona Demand "
+                f"(${entry_low:.2f}) — terkunci di batas Money Management 30–50p sesi {session_name} agar risiko terkendali."
             )
 
-            # Adaptive TP1: min +60 pips or 1.35x SL -> 40% lot lock & SL->BEP
-            tp1_dist = round(max(6.00, risk * 1.35), 2)
+            # Adaptive TP1: min +50 pips or 1.35x SL -> 40% lot lock & SL->BEP
+            tp1_dist = round(max(5.00, risk * 1.35), 2)
             tp1 = round(entry_price + tp1_dist, 2)
 
             # Adaptive TP2: aim at real opposing Supply/Resistance ahead (at least +100p, up to +260p)
@@ -1267,11 +1253,11 @@ class AIAgentEngine:
                 execution_type = "LIMIT"
                 action_label = "SELL LIMIT (KEY ZONE)"
                 entry_price = round(float(picked_zone["price"]), 2)
-                entry_low = round(float(picked_zone["low"]), 2)
-                entry_high = round(float(picked_zone["high"]), 2)
-                if (entry_high - entry_low) < 0.90:
-                    entry_low = round(entry_price - 0.60, 2)
-                    entry_high = round(entry_price + 0.60, 2)
+                entry_low = round(max(entry_price - 0.75, float(picked_zone["low"])), 2)
+                entry_high = round(min(entry_price + 0.75, float(picked_zone["high"])), 2)
+                if (entry_high - entry_low) < 0.80:
+                    entry_low = round(entry_price - 0.55, 2)
+                    entry_high = round(entry_price + 0.55, 2)
                 zone_proof = str(picked_zone.get("proof_text") or "Zona Supply struktural terkonfirmasi")
                 setup_quality = int(picked_zone.get("quality_score", 80))
                 zone_dist_pips = round(abs(entry_price - curr_price) * 10.0, 1)
@@ -1284,8 +1270,8 @@ class AIAgentEngine:
                 action_label = "SELL LIMIT (KEY ZONE)"
                 deep_res = sorted([lv for lv, _ in target_ress_raw if (lv - curr_price) >= 4.50])
                 entry_price = round(deep_res[0], 2) if deep_res else round(curr_price + max(6.00, atr_m15 * 0.8), 2)
-                entry_low = round(entry_price - 0.65, 2)
-                entry_high = round(entry_price + 0.65, 2)
+                entry_low = round(entry_price - 0.60, 2)
+                entry_high = round(entry_price + 0.60, 2)
                 zone_dist_pips = round(abs(entry_price - curr_price) * 10.0, 1)
                 zone_proof = f"Area Supply struktural M15/H1 (+{zone_dist_pips:.0f} pips di atas harga spot)"
                 setup_quality = 74
@@ -1294,35 +1280,25 @@ class AIAgentEngine:
                     f"${entry_price:.2f} (+{zone_dist_pips:.0f} pips) agar rasio risk-reward optimal."
                 )
 
+            entry_low = round(max(entry_price - 0.75, entry_low), 2)
+            entry_high = round(min(entry_price + 0.75, entry_high), 2)
             entry_zone = f"${entry_low:.2f} - ${entry_high:.2f}"
 
-            # Volatility-Adaptive Sniper SL: 35–85p calibrated to live ATR outside the upper wall edge
-            max_sl = round(max(5.50, min(8.50, base_risk + 0.80)), 2)
-            wall_sl = round(entry_high + max(2.40, base_risk - (entry_high - entry_price)), 2)
+            # Hard Money-Management Sniper SL: STRICTLY 30–50 pips ($3.00–$5.00) outside upper zone edge
+            min_sl = 3.00
+            max_sl = 5.00
+            wall_sl = round(entry_high + max(2.20, base_risk - (entry_high - entry_price)), 2)
             dist_wall = round(wall_sl - entry_price, 2)
-            if dist_wall < 3.50:
-                stop_loss = round(entry_price + 3.50, 2)
-            elif dist_wall > max_sl:
-                stop_loss = round(entry_price + max_sl, 2)
-            else:
-                stop_loss = wall_sl
-            if stop_loss <= entry_high + 1.20:
-                stop_loss = round(max(entry_high + 2.00, entry_price + base_risk), 2)
-            risk = round(stop_loss - entry_price, 2)
-            if risk < 3.50:
-                stop_loss = round(entry_price + 3.50, 2)
-                risk = 3.50
-            elif risk > max_sl:
-                stop_loss = round(entry_price + max_sl, 2)
-                risk = max_sl
+            risk = round(max(min_sl, min(max_sl, max(dist_wall, (entry_high - entry_price) + 1.80))), 2)
+            stop_loss = round(entry_price + risk, 2)
 
             sl_src_detail = (
-                f"SL di ${stop_loss:.2f} (-{round(risk * 10):.0f} pips) diletakkan persis di atas ekor zona Supply "
-                f"(${entry_high:.2f}) — terkalibrasi volatilitas ATR sesi {session_name} agar tidak tersapu wick biasa."
+                f"SL ketat di ${stop_loss:.2f} (-{round(risk * 10):.0f} pips) tepat di luar ekor zona Supply "
+                f"(${entry_high:.2f}) — terkunci di batas Money Management 30–50p sesi {session_name} agar risiko terkendali."
             )
 
-            # Adaptive TP1: min +60 pips or 1.35x SL -> 40% lot lock & SL->BEP
-            tp1_dist = round(max(6.00, risk * 1.35), 2)
+            # Adaptive TP1: min +50 pips or 1.35x SL -> 40% lot lock & SL->BEP
+            tp1_dist = round(max(5.00, risk * 1.35), 2)
             tp1 = round(entry_price - tp1_dist, 2)
 
             # Adaptive TP2: aim at real opposing Demand/Support below (at least +95p, up to +260p)
@@ -1436,7 +1412,7 @@ class AIAgentEngine:
             "reward_tp1_pips": round(reward1 * 10.0, 1),
             "reward_tp2_pips": round(reward2 * 10.0, 1),
             "reward_tp3_pips": round(reward3 * 10.0, 1),
-            "lot_management": "40% TP1 +60p (SL→BEP) • 40% TP2 (SL→TP1) • 20% Runner TP3",
+            "lot_management": f"40% TP1 +{round(reward1 * 10):.0f}p (SL→BEP) • 40% TP2 +{round(reward2 * 10):.0f}p (SL→TP1) • 20% Runner TP3",
             "entry_reasons": entry_reasons,
             "technical_rationale": rationale,
             "invalidation_level": invalidation,
@@ -1557,9 +1533,9 @@ class AIAgentEngine:
             else:
                 execution_type = "INSTANT" if abs(entry_p - curr_price) <= 1.20 else "LIMIT"
 
-        # Autonomous Self-Evaluation Learning Guardrails (automatically adapts after SL hits!)
+        # Autonomous Self-Evaluation Learning Guardrails (strict 30–50p MM cap even after SL hits!)
         lp = learning_profile or {}
-        sl_mult = float(lp.get("sl_buffer_mult") or 1.0)
+        sl_mult = min(1.10, max(1.00, float(lp.get("sl_buffer_mult") or 1.0)))
         tp1_ratio = float(lp.get("tp1_ratio") or 1.25)
         in_post_sl_cd = bool(lp.get("in_post_sl_cooldown", False))
         cd_rem = int(lp.get("cooldown_remaining_min") or 0)
@@ -1592,26 +1568,19 @@ class AIAgentEngine:
             raw_setup["status_message"] = guard_wait_msg
             raw_setup["technical_rationale"] = guard_wait_msg
 
-        # Volatility & Self-Learning Adaptive SL guardrail:
-        # Calibrates SL against both M5 & M15 ATR and recent Post-Mortem sl_buffer_mult (up to 115p in volatile sessions)
+        # Hard Money-Management Ceiling: SL is STRICTLY locked within 30–50 pips ($3.00–$5.00)!
         session_vol = str(m15.get("session_volatility") or (technical_data or {}).get("session_volatility") or "MEDIUM")
         atr_m5 = float((m5_data or {}).get("atr_14") or (atr_m15 * 0.65))
+        min_risk = 3.00
+        max_risk = 5.00
         if atr_m5 > 4.20 or atr_m15 >= 9.00:
-            raw_def = max(5.20, atr_m5 * 0.85, atr_m15 * 0.62) * sl_mult
-            default_risk = round(max(5.50, min(11.20, raw_def)), 2)
-            min_risk = round(max(4.50, default_risk * 0.88 if sl_mult > 1.0 else 4.50), 2)
-            max_risk = round(min(11.80, 8.80 * sl_mult), 2)
+            raw_def = 4.20 + min(0.50, max(0.0, (max(atr_m5, atr_m15 * 0.5) - 4.20) * 0.08))
         elif session_vol in ("HIGH", "MEDIUM_HIGH"):
-            raw_def = max(4.20, 3.60 + atr_m5 * 0.38) * sl_mult
-            default_risk = round(max(4.50, min(9.50, raw_def)), 2)
-            min_risk = round(max(3.80, default_risk * 0.88 if sl_mult > 1.0 else 3.80), 2)
-            max_risk = round(min(10.00, 7.80 * sl_mult), 2)
+            raw_def = 3.60 + min(0.80, atr_m5 * 0.18)
         else:
-            raw_def = max(3.50, 3.00 + atr_m5 * 0.25) * sl_mult
-            default_risk = round(max(3.50, min(7.20, raw_def)), 2)
-            min_risk = round(max(3.20, default_risk * 0.88 if sl_mult > 1.0 else 3.20), 2)
-            max_risk = round(min(7.80, 6.20 * sl_mult), 2)
-        half_zone = round(max(0.75, min(1.25, default_risk * 0.14)), 2)
+            raw_def = 3.20 + min(0.60, atr_m5 * 0.16)
+        default_risk = round(max(3.20, min(max_risk, raw_def * sl_mult)), 2)
+        half_zone = round(max(0.50, min(0.75, default_risk * 0.16)), 2)
 
         # Outer-Edge Shift: when recent SL post-mortems show front-edge blind fills into impulse wicks,
         # shift LIMIT entry deeper toward the outer sweep edge of the zone!
@@ -1656,18 +1625,26 @@ class AIAgentEngine:
             side_lbl = "Demand" if action == "BUY" else "Supply"
             zone_proof = f"Zona {side_lbl} struktural MTF ({zone_dist_pips:.0f} pips dari spot)"
 
-        # Parse custom entry_zone bounds if valid and consistent with entry_p
+        # Parse custom entry_zone bounds if valid and tightly bounded within +-0.75 of entry_p
         raw_ez = str(raw_setup.get("entry_zone", "")).strip()
         entry_low = round(entry_p - half_zone, 2)
         entry_high = round(entry_p + half_zone, 2)
         if "-" in raw_ez and "$" in raw_ez:
             try:
                 parts = [float(p.replace("$", "").strip()) for p in raw_ez.split("-")[:2]]
-                if len(parts) == 2 and parts[0] < parts[1] and (parts[1] - parts[0]) <= 2.60 and abs(((parts[0] + parts[1]) / 2.0) - entry_p) <= 0.80:
-                    entry_low = round(parts[0], 2)
-                    entry_high = round(parts[1], 2)
+                if (
+                    len(parts) == 2
+                    and parts[0] < parts[1]
+                    and (parts[1] - parts[0]) <= 1.60
+                    and abs(((parts[0] + parts[1]) / 2.0) - entry_p) <= 0.80
+                ):
+                    entry_low = round(max(entry_p - 0.75, parts[0]), 2)
+                    entry_high = round(min(entry_p + 0.75, parts[1]), 2)
             except Exception:
                 pass
+        if entry_high <= entry_low:
+            entry_low = round(entry_p - half_zone, 2)
+            entry_high = round(entry_p + half_zone, 2)
 
         if action == "BUY":
             entry_price = entry_p
@@ -1677,25 +1654,31 @@ class AIAgentEngine:
             )
 
             sl = safe_float(raw_setup.get("stop_loss"))
-            if sl <= 0 or sl >= entry_low or (entry_price - sl) < min_risk or (entry_price - sl) > max_risk:
+            if sl <= 0 or sl >= entry_low:
                 sl = round(entry_price - default_risk, 2)
+            else:
+                clamped_risk = round(max(min_risk, min(max_risk, entry_price - sl)), 2)
+                sl = round(entry_price - clamped_risk, 2)
+            if sl >= entry_low - 1.20:
+                clamped_risk = round(max(min_risk, min(max_risk, (entry_price - entry_low) + 1.80)), 2)
+                sl = round(entry_price - clamped_risk, 2)
             risk = round(entry_price - sl, 2)
 
-            # Self-Adapted TP1: >= 60p AND realistic tp1_ratio (1.10x–1.25x SL) so BEP locks faster!
-            min_tp1 = round(max(6.00, risk * max(1.05, tp1_ratio - 0.05)), 2)
-            max_tp1 = round(max(13.50, risk * (tp1_ratio + 0.55)), 2)
+            # Calibrated TP1 for 30–50p SL: >= 45–50p AND >= 1.20x SL so BEP locks quickly!
+            min_tp1 = round(max(4.50, risk * max(1.20, tp1_ratio)), 2)
+            max_tp1 = round(max(9.00, risk * 1.95), 2)
             tp1 = safe_float(raw_setup.get("take_profit_1"))
             if tp1 <= entry_high or not (min_tp1 <= (tp1 - entry_price) <= max_tp1):
-                tp1 = round(entry_price + round(max(6.00, risk * tp1_ratio), 2), 2)
+                tp1 = round(entry_price + round(max(5.00, risk * max(1.25, tp1_ratio)), 2), 2)
 
             # Wide structural ceiling for Key-Zone TP2 & TP3 (up to 320p / 450p!)
             tp2 = safe_float(raw_setup.get("take_profit_2"))
             if tp2 < (tp1 + 3.00) or (tp2 - entry_price) > 32.00:
-                tp2 = round(entry_price + max(11.00, min(16.00, risk * 3.00)), 2)
+                tp2 = round(entry_price + max(10.00, min(15.00, risk * 3.00)), 2)
 
             tp3 = safe_float(raw_setup.get("take_profit_3"))
             if tp3 < (tp2 + 4.00) or (tp3 - entry_price) > 45.00:
-                tp3 = round(max(tp2 + 5.50, entry_price + max(17.00, risk * 4.20)), 2)
+                tp3 = round(max(tp2 + 5.00, entry_price + max(15.00, risk * 4.20)), 2)
 
             reward1 = round(tp1 - entry_price, 2)
             reward2 = round(tp2 - entry_price, 2)
@@ -1720,23 +1703,29 @@ class AIAgentEngine:
             )
 
             sl = safe_float(raw_setup.get("stop_loss"))
-            if sl <= 0 or sl <= entry_high or (sl - entry_price) < min_risk or (sl - entry_price) > max_risk:
+            if sl <= 0 or sl <= entry_high:
                 sl = round(entry_price + default_risk, 2)
+            else:
+                clamped_risk = round(max(min_risk, min(max_risk, sl - entry_price)), 2)
+                sl = round(entry_price + clamped_risk, 2)
+            if sl <= entry_high + 1.20:
+                clamped_risk = round(max(min_risk, min(max_risk, (entry_high - entry_price) + 1.80)), 2)
+                sl = round(entry_price + clamped_risk, 2)
             risk = round(sl - entry_price, 2)
 
-            min_tp1 = round(max(6.00, risk * max(1.05, tp1_ratio - 0.05)), 2)
-            max_tp1 = round(max(13.50, risk * (tp1_ratio + 0.55)), 2)
+            min_tp1 = round(max(4.50, risk * max(1.20, tp1_ratio)), 2)
+            max_tp1 = round(max(9.00, risk * 1.95), 2)
             tp1 = safe_float(raw_setup.get("take_profit_1"))
             if tp1 <= 0 or tp1 >= entry_low or not (min_tp1 <= (entry_price - tp1) <= max_tp1):
-                tp1 = round(entry_price - round(max(6.00, risk * tp1_ratio), 2), 2)
+                tp1 = round(entry_price - round(max(5.00, risk * max(1.25, tp1_ratio)), 2), 2)
 
             tp2 = safe_float(raw_setup.get("take_profit_2"))
             if tp2 <= 0 or tp2 > (tp1 - 3.00) or (entry_price - tp2) > 32.00:
-                tp2 = round(entry_price - max(11.00, min(16.00, risk * 3.00)), 2)
+                tp2 = round(entry_price - max(10.00, min(15.00, risk * 3.00)), 2)
 
             tp3 = safe_float(raw_setup.get("take_profit_3"))
             if tp3 <= 0 or tp3 > (tp2 - 4.00) or (entry_price - tp3) > 45.00:
-                tp3 = round(min(tp2 - 5.50, entry_price - max(17.00, risk * 4.20)), 2)
+                tp3 = round(min(tp2 - 5.00, entry_price - max(15.00, risk * 4.20)), 2)
 
             reward1 = round(entry_price - tp1, 2)
             reward2 = round(entry_price - tp2, 2)
@@ -1773,17 +1762,22 @@ class AIAgentEngine:
             )
             invalidation = ai_invalidation if len(ai_invalidation) >= 10 else "Lonjakan spread & whipsaw news."
 
-        # Normalize structured entry_reasons (preserve AI's 4 bullets when valid, else auto-build clean reasons)
+        # Normalize structured entry_reasons (keep SL tag synced to clamped 30–50p SL)
         raw_reasons = raw_setup.get("entry_reasons")
         entry_reasons: List[Dict[str, str]] = []
         if isinstance(raw_reasons, list):
             for item in raw_reasons:
                 if isinstance(item, dict) and str(item.get("title", "")).strip() and str(item.get("detail", "")).strip():
+                    title_s = str(item.get("title", "")).strip()
+                    tag_s = str(item.get("tag", "")).strip()
+                    detail_s = str(item.get("detail", "")).strip()
+                    if "proteksi sl" in title_s.lower() or "sl ketat" in title_s.lower():
+                        tag_s = f"-{round(risk * 10):.0f} pips"
                     entry_reasons.append({
-                        "title": str(item.get("title", "")).strip(),
-                        "tag": str(item.get("tag", "")).strip(),
+                        "title": title_s,
+                        "tag": tag_s,
                         "tone": str(item.get("tone", "gold")).strip().lower(),
-                        "detail": str(item.get("detail", "")).strip(),
+                        "detail": detail_s,
                     })
         if len(entry_reasons) < 3:
             entry_reasons = AIAgentEngine._build_entry_reasons(
@@ -1804,6 +1798,12 @@ class AIAgentEngine:
                 confluence=confluence,
             )
 
+        if action in ("BUY", "SELL"):
+            lot_mgmt = (
+                f"40% TP1 +{round(reward1 * 10):.0f}p (SL→BEP) • "
+                f"40% TP2 +{round(reward2 * 10):.0f}p (SL→TP1) • 20% Runner TP3"
+            )
+
         if execution_type == "INSTANT":
             action_hint = f"Harga tepat di Key Zone ${entry_price:.2f} — siap eksekusi (SL -{round(risk * 10):.0f}p)"
             init_status = "ACTIVE"
@@ -1819,10 +1819,20 @@ class AIAgentEngine:
             action_hint = str(raw_setup.get("status_message") or "News Guard Aktif — Tunggu volatilitas mereda")
             init_status = "ACTIVE"
 
-        # Always populate opposing Key-Zone counter_setup (BUY plan when primary is SELL, and vice versa)
+        # Always populate opposing Key-Zone counter_setup (and strictly clamp SL 30–50p!)
         raw_counter = raw_setup.get("counter_setup")
         if isinstance(raw_counter, dict) and raw_counter.get("entry_price") and raw_counter.get("stop_loss"):
-            counter_setup_final = raw_counter
+            counter_setup_final = dict(raw_counter)
+            try:
+                c_entry = round(float(counter_setup_final["entry_price"]), 2)
+                c_sl = round(float(counter_setup_final["stop_loss"]), 2)
+                c_act = str(counter_setup_final.get("action") or ("BUY" if action != "BUY" else "SELL")).upper()
+                c_risk = round(max(3.00, min(5.00, abs(c_entry - c_sl) if abs(c_entry - c_sl) >= 1.0 else default_risk)), 2)
+                c_sl = round(c_entry - c_risk, 2) if c_act == "BUY" else round(c_entry + c_risk, 2)
+                counter_setup_final["stop_loss"] = c_sl
+                counter_setup_final["risk_pips"] = round(c_risk * 10.0, 1)
+            except Exception:
+                pass
         else:
             c_sups = confluence.get("confluence_supports") or []
             c_ress = confluence.get("confluence_resistances") or []

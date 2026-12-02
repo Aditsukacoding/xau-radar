@@ -1,4 +1,6 @@
+import asyncio
 import json
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
@@ -7,6 +9,11 @@ from app.core.database import get_db
 from app.models.analysis_report import AnalysisReport
 from app.schemas.analysis_report import AnalysisReportResponse, KeyLevels, TradeSetup
 from app.services.analysis_service import AnalysisService
+from app.services.ingestion_service import IngestionService
+from app.services.tradingview_calendar_service import TradingViewCalendarService
+from app.services.signal_history_service import SignalHistoryService
+from app.services.macro_intelligence import MacroIntelligenceService
+from app.providers import get_data_provider
 
 router = APIRouter()
 
@@ -63,3 +70,78 @@ async def trigger_fresh_analysis(
     symbol = symbol.upper()
     report = await AnalysisService.get_or_generate_analysis(db, symbol=symbol, force_refresh=force)
     return _format_report_response(report)
+
+
+@router.api_route("/autonomous-tick", methods=["GET", "POST"])
+@router.api_route("/autonomous-tick/{symbol}", methods=["GET", "POST"])
+async def autonomous_signal_tick(symbol: str = "XAUUSD", db: Session = Depends(get_db)):
+    """
+    Headless 24/7 autonomous signal tick (called by cloud cron / scheduler even when nobody opens the web):
+    1. Refreshes stale news & released TradingView calendar actuals.
+    2. Verifies open signal SL/TP/Expired status against live spot & M15 candles.
+    3. Automatically generates & records the next strict 30–50p signal if idle/closed/out-of-spec.
+    """
+    sym = symbol.upper()
+    news_ingested = 0
+    calendar_synced = 0
+
+    try:
+        news_ingested = await asyncio.wait_for(
+            IngestionService.auto_refresh_if_stale(db, symbol=sym, max_age_seconds=300),
+            timeout=5.0,
+        ) or 0
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+    try:
+        calendar_synced = await asyncio.wait_for(
+            TradingViewCalendarService.sync_actuals_to_db(db),
+            timeout=4.0,
+        ) or 0
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+    provider = get_data_provider()
+    curr_price = 0.0
+    try:
+        snap = await asyncio.wait_for(provider.get_latest_price(sym, force_refresh=True), timeout=4.0)
+        curr_price = float(snap.get("current_price") or 0.0)
+    except Exception:
+        curr_price = 0.0
+
+    try:
+        await SignalHistoryService.evaluate_open_signals(db, sym, curr_price=curr_price, force=True)
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+    report = await AnalysisService.get_or_generate_analysis(db, symbol=sym, force_refresh=False)
+    try:
+        setup = json.loads(report.trade_setup_json or "{}")
+    except Exception:
+        setup = {}
+
+    return {
+        "status": "ok",
+        "symbol": sym,
+        "timestamp_wib": MacroIntelligenceService.format_wib_id(datetime.now(timezone.utc), with_day=True, with_year=True),
+        "current_price": round(curr_price, 2),
+        "report_id": report.id,
+        "action": setup.get("action"),
+        "execution_type": setup.get("execution_type"),
+        "setup_status": setup.get("status"),
+        "entry_price": setup.get("entry_price"),
+        "stop_loss": setup.get("stop_loss"),
+        "risk_pips": setup.get("risk_pips"),
+        "take_profit_1": setup.get("take_profit_1"),
+        "news_ingested": news_ingested,
+        "calendar_synced": calendar_synced,
+    }

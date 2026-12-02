@@ -1,0 +1,19 @@
+name: Autonomous XAU/USD Signal Engine (24/7)
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: autonomous-signal-cron
+  cancel-in-progress: false
+
+jobs:
+  autonomous-tick:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger autonomous XAU/USD signal tick on Vercel
+        run: |
+          response=$(curl -sS --fail-with-body --retry 2 --retry-delay 4 --max-time 45 "https://xau-radar-omega.vercel.app/api/v1/analysis/autonomous-tick")
+          echo "$response"
