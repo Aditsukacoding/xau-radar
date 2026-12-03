@@ -24,6 +24,7 @@ class TechnicalScreen extends StatefulWidget {
 
 class _TechnicalScreenState extends State<TechnicalScreen> {
   final ApiService _api = ApiService();
+  final ScrollController _scrollController = ScrollController();
   List<PriceCandleModel> _candles = [];
   TechnicalIndicatorsModel? _indicators;
   TradeSetupModel? _tradeSetup;
@@ -48,6 +49,7 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
   void dispose() {
     _livePricePollTimer?.cancel();
     _indicatorsAutoSyncTimer?.cancel();
+    _scrollController.dispose();
     super.dispose();
   }
 
@@ -176,6 +178,7 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
                   backgroundColor: const Color(0xFF1C1C1E),
                   edgeOffset: 0,
                   child: SingleChildScrollView(
+                    controller: _scrollController,
                     physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
                     padding: EdgeInsets.fromLTRB(16, topPadding, 16, bottomPadding),
                     child: Column(
@@ -266,6 +269,7 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
                             indicators: _indicators,
                             tradeSetup: _tradeSetup,
                             selectedZone: _selectedZone,
+                            onSwitchToZoneChart: () => setState(() => _chartMode = 'ZONA'),
                           ),
                         const SizedBox(height: 16),
 
@@ -605,7 +609,17 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
               onTap: () {
                 setState(() {
                   _selectedZone = isSelected ? null : z;
+                  if (!isSelected) {
+                    _chartMode = 'ZONA';
+                  }
                 });
+                if (!isSelected && _scrollController.hasClients) {
+                  _scrollController.animateTo(
+                    0,
+                    duration: const Duration(milliseconds: 320),
+                    curve: Curves.easeOutCubic,
+                  );
+                }
               },
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 160),

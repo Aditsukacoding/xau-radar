@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../core/constants/app_colors.dart';
+import '../../core/utils/external_url.dart';
 import '../../core/utils/pine_script_generator.dart';
 import '../../data/models/technical_indicators_model.dart';
 import '../../data/models/trade_setup_model.dart';
@@ -14,6 +15,7 @@ class TradingViewChartWidget extends StatefulWidget {
   final TechnicalIndicatorsModel? indicators;
   final TradeSetupModel? tradeSetup;
   final AnalyzedZoneEntry? selectedZone;
+  final VoidCallback? onSwitchToZoneChart;
 
   const TradingViewChartWidget({
     super.key,
@@ -23,6 +25,7 @@ class TradingViewChartWidget extends StatefulWidget {
     this.indicators,
     this.tradeSetup,
     this.selectedZone,
+    this.onSwitchToZoneChart,
   });
 
   @override
@@ -115,42 +118,62 @@ class _TradingViewChartWidgetState extends State<TradingViewChartWidget> {
                         ),
                       ],
                     ),
-                    const Text(
-                      'Berisi EMA 9/21/50, Bollinger (20,2), VWAP, Pivot SNR, Order Block, FVG, Fib OTE, BOS/MSS/EQL/BSL, dan Entry/SL/TP untuk TradingView asli:',
-                      style: TextStyle(color: AppColors.textSecondary, fontSize: 11.5, height: 1.35),
-                    ),
-                    const SizedBox(height: 10),
-                    ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: copied ? AppColors.bullish : AppColors.gold,
-                        foregroundColor: const Color(0xFF0B0E14),
-                        padding: const EdgeInsets.symmetric(vertical: 11),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
-                      ),
-                      onPressed: () async {
-                        await Clipboard.setData(ClipboardData(text: code));
-                        setModalState(() => copied = true);
-                      },
-                      icon: Icon(copied ? LucideIcons.check : LucideIcons.copy, size: 16),
-                      label: Text(
-                        copied
-                            ? 'Tersalin! Paste ke Pine Editor di TradingView'
-                            : 'Salin Pine Script v5 (1-Klik)',
-                        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
                     Container(
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
-                        color: AppColors.surfaceInset,
+                        color: AppColors.gold.withValues(alpha: 0.10),
                         borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: AppColors.border),
+                        border: Border.all(color: AppColors.gold.withValues(alpha: 0.35)),
                       ),
                       child: const Text(
-                        'Cara pasang: 1. Buka tradingview.com → 2. Klik tab "Pine Editor" di bagian bawah chart → 3. Hapus teks default, Paste kode ini, lalu klik "Add to chart / Tambahkan ke chart".',
-                        style: TextStyle(color: AppColors.textMuted, fontSize: 10.5, height: 1.35),
+                        'Catatan penting: Widget TradingView di halaman ini adalah embed gratis tanpa menu Pine Editor. Klik "1. Salin Pine Script v5", lalu klik "2. Buka tradingview.com ↗" dan paste ke tab Pine Editor di bagian bawah chart asli. Untuk melihat OB/BOS/MSS/Entry AI langsung di sini tanpa copy-paste, pilih tab "TV Zona AI".',
+                        style: TextStyle(color: AppColors.textSecondary, fontSize: 11, height: 1.38),
                       ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: copied ? AppColors.bullish : AppColors.gold,
+                              foregroundColor: const Color(0xFF0B0E14),
+                              padding: const EdgeInsets.symmetric(vertical: 11),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                            ),
+                            onPressed: () async {
+                              await Clipboard.setData(ClipboardData(text: code));
+                              setModalState(() => copied = true);
+                            },
+                            icon: Icon(copied ? LucideIcons.check : LucideIcons.copy, size: 15),
+                            label: Text(
+                              copied ? 'Tersalin!' : '1. Salin Pine v5',
+                              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: AppColors.cyan,
+                              side: BorderSide(color: AppColors.cyan.withValues(alpha: 0.60)),
+                              padding: const EdgeInsets.symmetric(vertical: 11),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                            ),
+                            onPressed: () {
+                              openExternalUrl(
+                                'https://www.tradingview.com/chart/?symbol=${Uri.encodeComponent(widget.symbol)}',
+                              );
+                            },
+                            icon: const Icon(LucideIcons.externalLink, size: 14),
+                            label: const Text(
+                              '2. tradingview.com',
+                              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                     const SizedBox(height: 10),
                     ConstrainedBox(
@@ -366,7 +389,7 @@ class _TradingViewChartWidgetState extends State<TradingViewChartWidget> {
                     border: Border.all(color: AppColors.gold.withValues(alpha: 0.35), width: 0.8),
                   ),
                   child: const Text(
-                    'Pivot SNR • EMA • VWAP',
+                    'EMA • Bollinger • MACD',
                     style: TextStyle(
                       color: AppColors.gold,
                       fontSize: 9.5,
@@ -389,6 +412,48 @@ class _TradingViewChartWidgetState extends State<TradingViewChartWidget> {
               height: 490,
             ),
           ),
+
+          if (widget.onSwitchToZoneChart != null)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: const Color(0xFF161A25),
+                border: Border(
+                  top: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+                ),
+              ),
+              child: Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Zona OB / BOS / MSS / Entry AI digambar otomatis di tab TV Zona AI.',
+                      style: TextStyle(color: AppColors.textMuted, fontSize: 10.5),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  InkWell(
+                    onTap: widget.onSwitchToZoneChart,
+                    borderRadius: BorderRadius.circular(6),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: AppColors.gold.withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: AppColors.gold.withValues(alpha: 0.4)),
+                      ),
+                      child: const Text(
+                        'Lihat TV Zona AI →',
+                        style: TextStyle(
+                          color: AppColors.gold,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
         ],
       ),
     );

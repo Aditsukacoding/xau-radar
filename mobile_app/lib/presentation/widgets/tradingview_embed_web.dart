@@ -81,9 +81,9 @@ String _buildAdvancedChartUrl({
     'calendar': false,
     'support_host': 'https://www.tradingview.com',
     'studies': [
-      'PivotPointsStandard@tv-basicstudies',
       'STD;EMA',
-      'STD;VWAP',
+      'BB@tv-basicstudies',
+      'MACD@tv-basicstudies',
     ],
     'utm_source': host,
     'utm_medium': 'widget_new',
