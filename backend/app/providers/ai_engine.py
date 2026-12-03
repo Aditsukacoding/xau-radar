@@ -1001,8 +1001,8 @@ class AIAgentEngine:
         session_vol = str(m15.get("session_volatility") or "MEDIUM")
 
         # Hard Money-Management Sniper SL Guardrail: STRICTLY 30–50 pips ($3.00–$5.00)!
-        if atr_m5 > 4.20:
-            base_risk = round(max(4.40, min(5.00, 4.40 + (atr_m5 - 4.20) * 0.12)), 2)
+        if atr_m5 > 4.20 or atr_m15 >= 7.50:
+            base_risk = round(max(4.20, min(5.00, 4.20 + max(0.0, atr_m5 - 4.20) * 0.12)), 2)
         elif session_vol in ("HIGH", "MEDIUM_HIGH"):
             base_risk = round(max(3.80, min(4.60, 3.60 + atr_m5 * 0.18)), 2)
         else:
@@ -1113,10 +1113,11 @@ class AIAgentEngine:
             if active_wall is not None:
                 return active_wall, True
 
-            # Primary choice: Safe-distance proven Key Zone (45 - 450 pips away, NOT too close to spot!)
+            # Primary choice: Safe-distance proven Key Zone (45/55 - 450 pips away, NOT too close to spot!)
+            min_dist = 55.0 if atr_m15 >= 7.0 else 45.0
             safe_zones = [
                 z for z in zones
-                if 45.0 <= float(z.get("distance_pips", 0)) <= 450.0
+                if min_dist <= float(z.get("distance_pips", 0)) <= 450.0
                 and (int(z.get("htf_itf_count", 0)) >= 1 or int(z.get("touches", 0)) >= 2)
             ]
             if safe_zones:
@@ -1173,12 +1174,14 @@ class AIAgentEngine:
             elif picked_zone is not None:
                 execution_type = "LIMIT"
                 action_label = "BUY LIMIT (KEY ZONE)"
-                entry_price = round(float(picked_zone["price"]), 2)
-                entry_low = round(max(entry_price - 0.75, float(picked_zone["low"])), 2)
-                entry_high = round(min(entry_price + 0.75, float(picked_zone["high"])), 2)
+                raw_mid = round(float(picked_zone["price"]), 2)
+                entry_low = round(max(raw_mid - 0.85, float(picked_zone["low"])), 2)
+                entry_high = round(min(raw_mid + 0.85, float(picked_zone["high"])), 2)
                 if (entry_high - entry_low) < 0.80:
-                    entry_low = round(entry_price - 0.55, 2)
-                    entry_high = round(entry_price + 0.55, 2)
+                    entry_low = round(raw_mid - 0.55, 2)
+                    entry_high = round(raw_mid + 0.55, 2)
+                # Anchor BUY LIMIT at deeper 35% outer pocket to resist front-edge sweeps
+                entry_price = round(entry_low + (entry_high - entry_low) * 0.35, 2)
                 zone_proof = str(picked_zone.get("proof_text") or "Zona Demand struktural terkonfirmasi")
                 setup_quality = int(picked_zone.get("quality_score", 80))
                 zone_dist_pips = round(abs(curr_price - entry_price) * 10.0, 1)
@@ -1311,12 +1314,14 @@ class AIAgentEngine:
             elif picked_zone is not None:
                 execution_type = "LIMIT"
                 action_label = "SELL LIMIT (KEY ZONE)"
-                entry_price = round(float(picked_zone["price"]), 2)
-                entry_low = round(max(entry_price - 0.75, float(picked_zone["low"])), 2)
-                entry_high = round(min(entry_price + 0.75, float(picked_zone["high"])), 2)
+                raw_mid = round(float(picked_zone["price"]), 2)
+                entry_low = round(max(raw_mid - 0.85, float(picked_zone["low"])), 2)
+                entry_high = round(min(raw_mid + 0.85, float(picked_zone["high"])), 2)
                 if (entry_high - entry_low) < 0.80:
-                    entry_low = round(entry_price - 0.55, 2)
-                    entry_high = round(entry_price + 0.55, 2)
+                    entry_low = round(raw_mid - 0.55, 2)
+                    entry_high = round(raw_mid + 0.55, 2)
+                # Anchor SELL LIMIT at deeper 35% upper pocket to resist front-edge sweeps
+                entry_price = round(entry_high - (entry_high - entry_low) * 0.35, 2)
                 zone_proof = str(picked_zone.get("proof_text") or "Zona Supply struktural terkonfirmasi")
                 setup_quality = int(picked_zone.get("quality_score", 80))
                 zone_dist_pips = round(abs(entry_price - curr_price) * 10.0, 1)
@@ -1623,18 +1628,37 @@ class AIAgentEngine:
         countertrend_blocked = False
         countertrend_reason = ""
         if (bull_pillars + bear_pillars) > 0 and action in ("BUY", "SELL"):
-            if action == "SELL" and bear_pillars < 2 and bull_pillars >= strong_opp_thresh and sweep_sig != "BEARISH_BSL_SWEEP" and "BEARISH" not in smc_m15_ev and not has_bear_classic_rev:
+            if action == "SELL" and bear_pillars < 3 and bull_pillars >= strong_opp_thresh and sweep_sig != "BEARISH_BSL_SWEEP" and "BEARISH" not in smc_m15_ev and not has_bear_classic_rev:
                 countertrend_blocked = True
                 countertrend_reason = (
                     f"Anti-Countertrend Multi-Teknikal aktif: SELL ditahan karena konfluensi mayoritas BULLISH "
                     f"({bull_pillars}/{total_pillars} pilar, MMXM={mmxm_mdl}, SMC={smc_m15_ev}) tanpa bukti reversal."
                 )
-            elif action == "BUY" and bull_pillars < 2 and bear_pillars >= strong_opp_thresh and sweep_sig != "BULLISH_SSL_SWEEP" and "BULLISH" not in smc_m15_ev and not has_bull_classic_rev:
+            elif action == "BUY" and bull_pillars < 3 and bear_pillars >= strong_opp_thresh and sweep_sig != "BULLISH_SSL_SWEEP" and "BULLISH" not in smc_m15_ev and not has_bull_classic_rev:
                 countertrend_blocked = True
                 countertrend_reason = (
                     f"Anti-Countertrend Multi-Teknikal aktif: BUY ditahan karena konfluensi mayoritas BEARISH "
                     f"({bear_pillars}/{total_pillars} pilar, MMXM={mmxm_mdl}, SMC={smc_m15_ev}) tanpa bukti reversal."
                 )
+
+        # Anti-Impulse Guard on INSTANT entries: avoid stepping in front of an active M5/M15 opposing impulse bar
+        m5_pa_chk = str((m5_data or {}).get("price_action") or "").upper()
+        m15_pa_chk = str(m15.get("price_action") or "").upper()
+        if not countertrend_blocked and execution_type == "INSTANT" and action in ("BUY", "SELL"):
+            opposing_imp = (
+                (action == "BUY" and (m5_pa_chk == "BEARISH_IMPULSE" or m15_pa_chk == "BEARISH_IMPULSE"))
+                or (action == "SELL" and (m5_pa_chk == "BULLISH_IMPULSE" or m15_pa_chk == "BULLISH_IMPULSE"))
+            )
+            if opposing_imp:
+                pool_imp = confluence_chk.get("confluence_supports" if action == "BUY" else "confluence_resistances") or []
+                safe_imp = [z for z in pool_imp if 50.0 <= float(z.get("distance_pips", 0)) <= 420.0]
+                if safe_imp:
+                    execution_type = "LIMIT"
+                    entry_p = round(float(safe_imp[0]["price"]), 2)
+                    raw_setup["action_label"] = f"{action} LIMIT (ANTI-IMPULSE)"
+                else:
+                    countertrend_blocked = True
+                    countertrend_reason = f"Anti-Impulse Guard: menahan {action} INSTANT di tengah candle impuls lawan M5/M15."
 
         # Anti-FOMO Premium/Discount guard on INSTANT entries
         if not countertrend_blocked and execution_type == "INSTANT" and isinstance(range_pct, (int, float)):

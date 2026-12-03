@@ -284,6 +284,18 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
                 if (widget.previewZone != null)
                   Row(
                     children: [
+                      if (widget.previewZone!.isRunning) ...[
+                        Builder(
+                          builder: (_) {
+                            final p = widget.previewZone!.livePips(latestCandle.close);
+                            return _buildMetricPill(
+                              '${p >= 0 ? '+' : ''}${p.toStringAsFixed(1)}p',
+                              p >= 0 ? const Color(0xFF10B981) : AppColors.bearish,
+                            );
+                          },
+                        ),
+                        const SizedBox(width: 4),
+                      ],
                       _buildMiniLevelBadge(
                           'SL', widget.previewZone!.stopLoss, AppColors.bearish),
                       const SizedBox(width: 4),

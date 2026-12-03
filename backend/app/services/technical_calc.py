@@ -1825,17 +1825,25 @@ class TechnicalCalculator:
                 status = "ENTRY NOW"
                 exec_type = "INSTANT"
                 entry_p = round(latest_price, 2)
-            elif (not near_eq_trap) and 15.0 <= dist_pips <= 380.0 and ((len(methods) >= 2 and q_score >= 72) or (has_inst_backing and aligned_with_trend and q_score >= 76)):
+            elif (
+                (not near_eq_trap)
+                and 15.0 <= dist_pips <= 380.0
+                and (
+                    (len(methods) >= 2 and q_score >= 74 and (aligned_with_trend or len(confirmations) >= 2))
+                    or (has_inst_backing and aligned_with_trend and q_score >= 78)
+                )
+            ):
                 status = "SIAP LIMIT"
                 exec_type = "LIMIT"
-                entry_p = mid
+                # Outer 35% institutional pocket resists front-edge sweep wicks
+                entry_p = round(z_low + (z_high - z_low) * 0.35, 2) if action == "BUY" else round(z_high - (z_high - z_low) * 0.35, 2)
             else:
                 status = "PANTAU"
                 exec_type = "LIMIT"
                 entry_p = round(latest_price - 1.50, 2) if (action == "BUY" and inside_zone) else (round(latest_price + 1.50, 2) if (action == "SELL" and inside_zone) else mid)
 
-            # Rule D: Dynamic Calibrated SL strictly 30.0–50.0 pips ($3.00–$5.00) strictly outside [z_low, z_high]
-            vol_risk = min(4.60, max(3.20, atr_14 * 0.38))
+            # Rule D: Dynamic Calibrated SL strictly 32.0–50.0 pips ($3.20–$5.00) strictly outside [z_low, z_high]
+            vol_risk = min(4.80, max(3.60, atr_14 * 0.55))
             if action == "BUY":
                 tail_risk = (entry_p - z_low) + 1.65
                 risk = round(max(3.20, min(5.00, max(vol_risk, tail_risk))), 2)

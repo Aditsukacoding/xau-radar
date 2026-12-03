@@ -114,9 +114,11 @@ async def lifespan(app: FastAPI):
                 logger.error(f"Error during database startup seed: {e}")
             finally:
                 db.close()
-        # Safe idempotent schema migration for new columns on existing Neon PostgreSQL / SQLite tables
+        # Safe idempotent schema migration for new columns & tables on existing Neon PostgreSQL / SQLite DB
         try:
             from sqlalchemy import text
+            from app.models.locked_technical_zone import LockedTechnicalZone
+            LockedTechnicalZone.__table__.create(bind=engine, checkfirst=True)
             with engine.begin() as conn:
                 if engine.dialect.name == "postgresql":
                     conn.execute(text("ALTER TABLE trade_signal_history ADD COLUMN IF NOT EXISTS post_mortem_json TEXT"))

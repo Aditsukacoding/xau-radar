@@ -73,9 +73,12 @@ class ChartBracketItem {
 }
 
 class AnalyzedZoneEntry {
+  final int? id;
+  final bool isLocked;
+  final String lockStatus;
   final String action; // BUY | SELL
   final String executionType; // INSTANT | LIMIT
-  final String status; // ENTRY NOW | SIAP LIMIT | PANTAU
+  final String status; // RUNNING | RUNNING TP1 | ENTRY NOW | SIAP LIMIT | PANTAU
   final double price;
   final double low;
   final double high;
@@ -89,12 +92,19 @@ class AnalyzedZoneEntry {
   final String rrr;
   final double distancePips;
   final int score;
+  final double floatingPips;
+  final double maxFavorablePips;
+  final String? lockedAtWib;
+  final String? filledAtWib;
   final List<String> methods;
   final List<String> confirmations;
   final String technicalAnalysis;
   final int? startTs;
 
   const AnalyzedZoneEntry({
+    this.id,
+    this.isLocked = false,
+    this.lockStatus = '',
     required this.action,
     required this.executionType,
     required this.status,
@@ -111,14 +121,48 @@ class AnalyzedZoneEntry {
     required this.rrr,
     required this.distancePips,
     required this.score,
+    this.floatingPips = 0.0,
+    this.maxFavorablePips = 0.0,
+    this.lockedAtWib,
+    this.filledAtWib,
     this.methods = const [],
     this.confirmations = const [],
     this.technicalAnalysis = '',
     this.startTs,
   });
 
+  bool get isRunning =>
+      lockStatus == 'RUNNING' ||
+      lockStatus == 'RUNNING_TP1_HIT' ||
+      status.startsWith('RUNNING');
+
+  bool get isTp1Hit =>
+      lockStatus == 'RUNNING_TP1_HIT' || status.contains('TP1');
+
+  double livePips(double? spotPrice) {
+    if (!isRunning) return 0.0;
+    if (spotPrice != null && spotPrice > 500 && entryPrice > 0) {
+      final raw = action == 'BUY'
+          ? (spotPrice - entryPrice) * 10.0
+          : (entryPrice - spotPrice) * 10.0;
+      return (raw * 10.0).roundToDouble() / 10.0;
+    }
+    return floatingPips;
+  }
+
+  double liveDistancePips(double? spotPrice) {
+    if (spotPrice != null && spotPrice > 500 && entryPrice > 0) {
+      final raw = (spotPrice - entryPrice).abs() * 10.0;
+      return (raw * 10.0).roundToDouble() / 10.0;
+    }
+    return distancePips;
+  }
+
   factory AnalyzedZoneEntry.fromJson(Map<String, dynamic> json) {
     return AnalyzedZoneEntry(
+      id: (json['id'] as num?)?.toInt(),
+      isLocked: json['is_locked'] == true,
+      lockStatus: json['lock_status']?.toString().toUpperCase() ?? '',
       action: json['action']?.toString().toUpperCase() ?? 'BUY',
       executionType: json['execution_type']?.toString().toUpperCase() ?? 'LIMIT',
       status: json['status']?.toString().toUpperCase() ?? 'SIAP LIMIT',
@@ -135,6 +179,10 @@ class AnalyzedZoneEntry {
       rrr: json['rrr']?.toString() ?? '1 : 2.8',
       distancePips: (json['distance_pips'] as num?)?.toDouble() ?? 0.0,
       score: (json['score'] as num?)?.toInt() ?? 75,
+      floatingPips: (json['floating_pips'] as num?)?.toDouble() ?? 0.0,
+      maxFavorablePips: (json['max_favorable_pips'] as num?)?.toDouble() ?? 0.0,
+      lockedAtWib: json['locked_at_wib']?.toString(),
+      filledAtWib: json['filled_at_wib']?.toString(),
       methods: (json['methods'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? const [],
       confirmations: (json['confirmations'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? const [],
       technicalAnalysis: json['technical_analysis']?.toString() ?? '',

@@ -4,7 +4,7 @@ import re
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone, timedelta
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 import asyncio
 import httpx
 
@@ -38,6 +38,7 @@ class LiveDataProvider(BaseDataProvider):
 
     _calendar_cache: List[Dict[str, Any]] = []
     _calendar_cache_time: float = 0.0
+    _xau_basis_cache: Optional[Tuple[float, float]] = None
 
     @classmethod
     def _get_client(cls) -> httpx.AsyncClient:
@@ -68,7 +69,12 @@ class LiveDataProvider(BaseDataProvider):
         try:
             payload = {
                 "symbols": {"tickers": ["FOREXCOM:XAUUSD"]},
-                "columns": ["close", "change", "change_abs", "high", "low", "open", "description"]
+                "columns": [
+                    "close", "change", "change_abs", "high", "low", "open", "description",
+                    "open|5", "high|5", "low|5", "close|5",
+                    "open|15", "high|15", "low|15", "close|15",
+                    "open|60", "high|60", "low|60", "close|60",
+                ]
             }
             client = self._get_client()
             r = await client.post("https://scanner.tradingview.com/cfd/scan", json=payload)
@@ -83,6 +89,17 @@ class LiveDataProvider(BaseDataProvider):
                         high_p = round(float(d[3] or (spot_price + 5.0)), 2)
                         low_p = round(float(d[4] or (spot_price - 5.0)), 2)
                         open_p = round(float(d[5] or (spot_price - change)), 2)
+                        live_bars: Dict[str, Dict[str, float]] = {}
+                        for bar_tf, idx0 in (("5m", 7), ("15m", 11), ("1h", 15)):
+                            if len(d) >= idx0 + 4:
+                                vals = d[idx0 : idx0 + 4]
+                                if all(isinstance(v, (int, float)) and float(v) > 500.0 for v in vals):
+                                    live_bars[bar_tf] = {
+                                        "open": round(float(vals[0]), 2),
+                                        "high": round(float(vals[1]), 2),
+                                        "low": round(float(vals[2]), 2),
+                                        "close": round(float(vals[3]), 2),
+                                    }
                         res = {
                             "symbol": sym_clean,
                             "name": "Spot Gold vs US Dollar (XAU/USD)",
@@ -92,6 +109,7 @@ class LiveDataProvider(BaseDataProvider):
                             "low": low_p,
                             "change_24h": change,
                             "change_pct_24h": change_pct,
+                            "live_bars": live_bars,
                             "timestamp": datetime.now(timezone.utc).isoformat(),
                             "source": "FOREX.com • TradingView Real-Time",
                         }
@@ -277,6 +295,9 @@ class LiveDataProvider(BaseDataProvider):
                 if r.status_code == 200:
                     data = r.json()
                     res_chart = data["chart"]["result"][0]
+                    meta_chart = res_chart.get("meta") or {}
+                    gc_day_high = float(meta_chart.get("regularMarketDayHigh") or 0.0)
+                    gc_day_low = float(meta_chart.get("regularMarketDayLow") or 0.0)
                     timestamps = res_chart.get("timestamp", [])
                     quotes = res_chart["indicators"]["quote"][0]
 
@@ -329,17 +350,75 @@ class LiveDataProvider(BaseDataProvider):
                             })
                         candles = resampled
 
+                    # Clean trailing unaligned Yahoo pseudo-tick bar on intraday timeframes
+                    bucket_min_map = {"5m": 5, "15m": 15, "30m": 30, "1h": 60}
+                    if tf in bucket_min_map and len(candles) >= 2:
+                        bmin = bucket_min_map[tf]
+                        last_ts = candles[-1]["timestamp"]
+                        aligned_ts = last_ts.replace(
+                            minute=(last_ts.minute // bmin) * bmin if bmin < 60 else 0,
+                            second=0,
+                            microsecond=0,
+                        )
+                        if last_ts != aligned_ts:
+                            if candles[-2]["timestamp"] == aligned_ts:
+                                candles[-2]["high"] = max(candles[-2]["high"], candles[-1]["high"])
+                                candles[-2]["low"] = min(candles[-2]["low"], candles[-1]["low"])
+                                candles[-2]["close"] = candles[-1]["close"]
+                                candles.pop()
+                            else:
+                                candles[-1]["timestamp"] = aligned_ts
+
                     if candles and len(candles) >= 15:
                         res_out = candles[-count:]
-                        # Align COMEX Futures (GC=F) OHLC cleanly onto FOREXCOM:XAUUSD Spot price coordinates!
-                        # Prevents +/- 60-70p Futures contango basis from causing phantom crash bars & false M15 SL hits.
+                        # Lag-free basis alignment between COMEX Futures (GC=F) and 0-sec FOREXCOM:XAUUSD Spot:
+                        # Anchor using daily High/Low ratios (immune to 10-minute Yahoo delay!) and splice
+                        # TradingView's real-time current bar for 5m/15m/1h so zero phantom crash bars occur.
                         if "XAU" in sym_clean:
                             try:
                                 spot_snap = await self.get_latest_price(sym_clean)
-                                spot_p = float((spot_snap or {}).get("current_price") or 0.0)
+                                xau_spot = float((spot_snap or {}).get("current_price") or 0.0)
+                                xau_high = float((spot_snap or {}).get("high") or 0.0)
+                                xau_low = float((spot_snap or {}).get("low") or 0.0)
                                 raw_last = float(res_out[-1]["close"])
-                                if spot_p > 500.0 and 0.05 <= abs(raw_last - spot_p) <= 150.0:
-                                    basis = round(raw_last - spot_p, 2)
+
+                                basis: Optional[float] = None
+                                if xau_spot > 500.0:
+                                    b_hi = (
+                                        round(gc_day_high - xau_high, 2)
+                                        if gc_day_high > 500.0
+                                        and xau_high > 500.0
+                                        and abs(xau_spot - xau_high) > 2.50
+                                        and -40.0 <= (gc_day_high - xau_high) <= 150.0
+                                        else None
+                                    )
+                                    b_lo = (
+                                        round(gc_day_low - xau_low, 2)
+                                        if gc_day_low > 500.0
+                                        and xau_low > 500.0
+                                        and abs(xau_spot - xau_low) > 2.50
+                                        and -40.0 <= (gc_day_low - xau_low) <= 150.0
+                                        else None
+                                    )
+                                    if b_hi is not None and b_lo is not None and abs(b_hi - b_lo) <= 4.0:
+                                        basis = round((b_hi + b_lo) / 2.0, 2)
+                                    elif b_hi is not None:
+                                        basis = b_hi
+                                    elif b_lo is not None:
+                                        basis = b_lo
+
+                                    if basis is not None:
+                                        LiveDataProvider._xau_basis_cache = (basis, now_ts)
+                                    else:
+                                        raw_b = round(raw_last - xau_spot, 2)
+                                        cached_b = LiveDataProvider._xau_basis_cache
+                                        if cached_b is not None and (now_ts - cached_b[1]) < 21600.0:
+                                            basis = round(max(cached_b[0] - 1.50, min(cached_b[0] + 1.50, raw_b)), 2)
+                                        elif -40.0 <= raw_b <= 150.0:
+                                            basis = raw_b
+                                            LiveDataProvider._xau_basis_cache = (basis, now_ts)
+
+                                if basis is not None and abs(basis) >= 0.05:
                                     res_out = [
                                         {
                                             **c,
@@ -350,6 +429,41 @@ class LiveDataProvider(BaseDataProvider):
                                         }
                                         for c in res_out
                                     ]
+
+                                live_bar = ((spot_snap or {}).get("live_bars") or {}).get(tf)
+                                if isinstance(live_bar, dict) and live_bar.get("close", 0) > 500.0:
+                                    now_utc = datetime.now(timezone.utc)
+                                    if tf == "5m":
+                                        cur_bucket = now_utc.replace(minute=(now_utc.minute // 5) * 5, second=0, microsecond=0)
+                                    elif tf == "15m":
+                                        cur_bucket = now_utc.replace(minute=(now_utc.minute // 15) * 15, second=0, microsecond=0)
+                                    elif tf == "1h":
+                                        cur_bucket = now_utc.replace(minute=0, second=0, microsecond=0)
+                                    else:
+                                        cur_bucket = None
+
+                                    if cur_bucket is not None and res_out:
+                                        last_b_ts = res_out[-1]["timestamp"]
+                                        if last_b_ts == cur_bucket:
+                                            res_out[-1] = {
+                                                **res_out[-1],
+                                                "open": round(float(live_bar["open"]), 2),
+                                                "high": round(max(float(res_out[-1]["high"]), float(live_bar["high"])), 2),
+                                                "low": round(min(float(res_out[-1]["low"]), float(live_bar["low"])), 2),
+                                                "close": round(float(live_bar["close"]), 2),
+                                            }
+                                        elif cur_bucket > last_b_ts:
+                                            res_out.append({
+                                                "symbol": sym_clean,
+                                                "timeframe": tf,
+                                                "timestamp": cur_bucket,
+                                                "open": round(float(live_bar["open"]), 2),
+                                                "high": round(float(live_bar["high"]), 2),
+                                                "low": round(float(live_bar["low"]), 2),
+                                                "close": round(float(live_bar["close"]), 2),
+                                                "volume": 1200.0,
+                                            })
+                                            res_out = res_out[-count:]
                             except Exception as align_err:
                                 logger.debug(f"Spot basis alignment skipped for {sym_clean} {tf}: {align_err}")
                         LiveDataProvider._candle_cache[cache_key] = res_out

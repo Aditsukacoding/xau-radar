@@ -118,7 +118,7 @@ class SignalHistoryService:
         future_bars: List[Tuple[datetime, float, float, float, float]] = []
         for c in candles:
             ts = _norm_candle_ts(c.get("timestamp"))
-            if ts is None or ts < created_utc:
+            if ts is None or ts <= created_utc:
                 continue
             future_bars.append((
                 ts,
@@ -156,8 +156,8 @@ class SignalHistoryService:
                     hit_price = cl
                     break
 
-                # Zone fill tolerance ($1.20 inside the key-zone pocket)
-                filled = (l <= entry_price + 1.20) if is_buy else (h >= entry_price - 1.20)
+                # Zone fill tolerance ($0.30 realistic broker spread around entry price)
+                filled = (l <= entry_price + 0.30) if is_buy else (h >= entry_price - 0.30)
                 if not filled:
                     continue
 
@@ -277,7 +277,7 @@ class SignalHistoryService:
                     closed_at = ref_now
                     hit_price = curr_price
                 else:
-                    filled_now = (curr_price <= entry_price + 1.20) if is_buy else (curr_price >= entry_price - 1.20)
+                    filled_now = (curr_price <= entry_price + 0.30) if is_buy else (curr_price >= entry_price - 0.30)
                     if filled_now:
                         triggered = True
                         triggered_at = ref_now

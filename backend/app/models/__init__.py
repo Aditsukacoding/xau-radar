@@ -4,6 +4,7 @@ from app.models.news_article import NewsArticle
 from app.models.price_candle import PriceCandle
 from app.models.analysis_report import AnalysisReport
 from app.models.trade_signal_history import TradeSignalHistory
+from app.models.locked_technical_zone import LockedTechnicalZone
 
 __all__ = [
     "Instrument",
@@ -12,4 +13,5 @@ __all__ = [
     "PriceCandle",
     "AnalysisReport",
     "TradeSignalHistory",
+    "LockedTechnicalZone",
 ]

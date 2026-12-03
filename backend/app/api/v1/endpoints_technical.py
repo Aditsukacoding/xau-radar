@@ -8,6 +8,7 @@ from app.core.database import get_db
 from app.models.price_candle import PriceCandle
 from app.schemas.price_candle import PriceCandleResponse, TechnicalIndicatorsResponse
 from app.services.technical_calc import TechnicalCalculator
+from app.services.zone_lock_service import ZoneLockService
 from app.providers import get_data_provider
 
 router = APIRouter()
@@ -145,6 +146,21 @@ async def get_technical_indicators(
         )
 
     calc_res = TechnicalCalculator.calculate_indicators(candles_list)
+    try:
+        locked_zones = ZoneLockService.sync_and_get_zones(
+            db=db,
+            symbol=symbol,
+            timeframe=tf,
+            candles=candles_list,
+            curr_price=float(calc_res["latest_price"]),
+            fresh_analyzed_zones=calc_res.get("analyzed_zones") or [],
+        )
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        locked_zones = calc_res.get("analyzed_zones") or []
 
     return TechnicalIndicatorsResponse(
         symbol=symbol,
@@ -174,5 +190,5 @@ async def get_technical_indicators(
         bollinger_bands=calc_res.get("bollinger_bands"),
         stochastic=calc_res.get("stochastic"),
         chart_pattern=calc_res.get("chart_pattern"),
-        analyzed_zones=calc_res.get("analyzed_zones") or [],
+        analyzed_zones=locked_zones,
     )

@@ -13,6 +13,8 @@ from app.services.ingestion_service import IngestionService
 from app.services.tradingview_calendar_service import TradingViewCalendarService
 from app.services.signal_history_service import SignalHistoryService
 from app.services.macro_intelligence import MacroIntelligenceService
+from app.services.technical_calc import TechnicalCalculator
+from app.services.zone_lock_service import ZoneLockService
 from app.providers import get_data_provider
 
 router = APIRouter()
@@ -129,6 +131,36 @@ async def autonomous_signal_tick(symbol: str = "XAUUSD", db: Session = Depends(g
     except Exception:
         setup = {}
 
+    zones_synced = 0
+    for lock_tf in ("15m", "1h"):
+        try:
+            tf_candles = await asyncio.wait_for(
+                provider.get_price_candles(symbol=sym, timeframe=lock_tf, count=220),
+                timeout=4.0,
+            )
+            if tf_candles and len(tf_candles) >= 20:
+                if curr_price > 500.0:
+                    last_c = dict(tf_candles[-1])
+                    last_c["close"] = curr_price
+                    last_c["high"] = max(float(last_c["high"]), curr_price)
+                    last_c["low"] = min(float(last_c["low"]), curr_price)
+                    tf_candles = list(tf_candles[:-1]) + [last_c]
+                tf_calc = TechnicalCalculator.calculate_indicators(tf_candles)
+                res_z = ZoneLockService.sync_and_get_zones(
+                    db=db,
+                    symbol=sym,
+                    timeframe=lock_tf,
+                    candles=tf_candles,
+                    curr_price=float(tf_calc["latest_price"]),
+                    fresh_analyzed_zones=tf_calc.get("analyzed_zones") or [],
+                )
+                zones_synced += len(res_z)
+        except Exception:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+
     return {
         "status": "ok",
         "symbol": sym,
@@ -142,6 +174,7 @@ async def autonomous_signal_tick(symbol: str = "XAUUSD", db: Session = Depends(g
         "stop_loss": setup.get("stop_loss"),
         "risk_pips": setup.get("risk_pips"),
         "take_profit_1": setup.get("take_profit_1"),
+        "zones_synced": zones_synced,
         "news_ingested": news_ingested,
         "calendar_synced": calendar_synced,
     }

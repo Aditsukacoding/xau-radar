@@ -57,9 +57,9 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
     _livePricePollTimer?.cancel();
     _indicatorsAutoSyncTimer?.cancel();
 
-    // Smooth 5s live spot tick update when rendering Chart Zona AI
+    // Smooth 5s live spot tick update for real-time chart & PATEN running pips
     _livePricePollTimer = Timer.periodic(const Duration(seconds: 5), (_) async {
-      if (!mounted || _isPollingTick || _chartMode != 'ZONA' || _candles.isEmpty) return;
+      if (!mounted || _isPollingTick || _candles.isEmpty) return;
       _isPollingTick = true;
       try {
         final tick = await _api.getLivePriceTick(symbol: 'XAUUSD');
@@ -117,6 +117,19 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
             _candles = candles;
           }
           _tradeSetup = tradeSetup;
+          if (_selectedZone != null) {
+            final prev = _selectedZone!;
+            AnalyzedZoneEntry? matched;
+            for (final candidate in indicators.analyzedZones) {
+              if ((prev.id != null && candidate.id == prev.id) ||
+                  (candidate.action == prev.action &&
+                      (candidate.entryPrice - prev.entryPrice).abs() < 0.50)) {
+                matched = candidate;
+                break;
+              }
+            }
+            _selectedZone = matched;
+          }
           _isLoading = false;
           _error = null;
         });
@@ -563,6 +576,11 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
   }
 
   Widget _buildAnalyzedZonesCard(TechnicalIndicatorsModel ind) {
+    final double livePrice =
+        _candles.isNotEmpty ? _candles.last.close : ind.latestPrice;
+    final int runningCount =
+        ind.analyzedZones.where((z) => z.isRunning).length;
+
     return IosGlassCard(
       borderRadius: 20,
       padding: const EdgeInsets.all(16),
@@ -575,7 +593,7 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
               const SizedBox(width: 6),
               const Expanded(
                 child: Text(
-                  'ANALISA SETIAP ZONA → ENTRY OTOMATIS',
+                  'ZONA PATEN • ANALISA & ENTRY OTOMATIS',
                   style: TextStyle(
                     color: AppColors.textMuted,
                     fontSize: 11,
@@ -585,7 +603,7 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
                 ),
               ),
               Text(
-                '${ind.analyzedZones.length} Zona • Ketuk utk Chart',
+                '${runningCount > 0 ? '$runningCount Running • ' : ''}${ind.analyzedZones.length} Zona • Ketuk Chart',
                 style: const TextStyle(
                   color: AppColors.cyan,
                   fontSize: 10,
@@ -597,13 +615,27 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
           const SizedBox(height: 12),
           ...ind.analyzedZones.map((z) {
             final bool isSelected = _selectedZone != null &&
-                _selectedZone!.action == z.action &&
-                (_selectedZone!.entryPrice - z.entryPrice).abs() < 0.05;
+                ((z.id != null && _selectedZone!.id == z.id) ||
+                    (_selectedZone!.action == z.action &&
+                        (_selectedZone!.entryPrice - z.entryPrice).abs() < 0.05));
             final bool isBuy = z.action == 'BUY';
+            final bool isRunning = z.isRunning;
+            final double livePips = z.livePips(livePrice);
+            final double livePeak = max(
+              z.maxFavorablePips,
+              livePips > 0 ? livePips : 0.0,
+            );
+            final double liveDist = z.liveDistancePips(livePrice);
             final Color sideColor = isBuy ? AppColors.bullish : AppColors.bearish;
-            final Color statusColor = z.status == 'ENTRY NOW'
+            final Color statusColor = isRunning
                 ? const Color(0xFF10B981)
-                : (z.status == 'SIAP LIMIT' ? AppColors.gold : AppColors.textMuted);
+                : (z.status == 'ENTRY NOW'
+                    ? const Color(0xFF10B981)
+                    : (z.status == 'SIAP LIMIT'
+                        ? AppColors.gold
+                        : AppColors.textMuted));
+            final Color pipsColor =
+                livePips >= 0 ? const Color(0xFF10B981) : AppColors.bearish;
 
             return GestureDetector(
               onTap: () {
@@ -628,13 +660,17 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
                 decoration: BoxDecoration(
                   color: isSelected
                       ? sideColor.withValues(alpha: 0.12)
-                      : AppColors.surfaceInset,
+                      : (isRunning
+                          ? pipsColor.withValues(alpha: 0.05)
+                          : AppColors.surfaceInset),
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(
                     color: isSelected
                         ? sideColor
-                        : sideColor.withValues(alpha: 0.25),
-                    width: isSelected ? 1.3 : 0.8,
+                        : (isRunning
+                            ? pipsColor.withValues(alpha: 0.45)
+                            : sideColor.withValues(alpha: 0.25)),
+                    width: isSelected ? 1.3 : (isRunning ? 1.1 : 0.8),
                   ),
                 ),
                 child: Column(
@@ -674,6 +710,25 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
                             ),
                           ),
                         ),
+                        if (z.isLocked) ...[
+                          const SizedBox(width: 5),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: AppColors.cyan.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: AppColors.cyan.withValues(alpha: 0.35), width: 0.7),
+                            ),
+                            child: const Text(
+                              'PATEN',
+                              style: TextStyle(
+                                color: AppColors.cyan,
+                                fontSize: 9,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
                         const Spacer(),
                         Text(
                           'Q=${z.score}/100 • ${z.rrr}',
@@ -686,6 +741,62 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
                         ),
                       ],
                     ),
+                    if (isRunning) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                        decoration: BoxDecoration(
+                          color: pipsColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(color: pipsColor.withValues(alpha: 0.38), width: 0.8),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(LucideIcons.activity, size: 13, color: pipsColor),
+                            const SizedBox(width: 6),
+                            Text(
+                              'RUNNING ${livePips >= 0 ? '+' : ''}${livePips.toStringAsFixed(1)} pips',
+                              style: TextStyle(
+                                color: pipsColor,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w800,
+                                fontFamily: 'DMSans',
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                            if (z.isTp1Hit) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF10B981).withValues(alpha: 0.18),
+                                  borderRadius: BorderRadius.circular(5),
+                                ),
+                                child: const Text(
+                                  'TP1 HIT • SL→BEP',
+                                  style: TextStyle(
+                                    color: Color(0xFF10B981),
+                                    fontSize: 9,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            const Spacer(),
+                            Text(
+                              'Peak +${livePeak.toStringAsFixed(1)}p${z.filledAtWib != null ? ' • ${z.filledAtWib}' : ''}',
+                              style: const TextStyle(
+                                color: AppColors.textSecondary,
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w700,
+                                fontFamily: 'DMSans',
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 5,
@@ -730,6 +841,17 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
                         height: 1.35,
                       ),
                     ),
+                    if (!isRunning && z.isLocked) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'Terkunci${z.lockedAtWib != null ? ' ${z.lockedAtWib}' : ''} • Jarak ${liveDist.toStringAsFixed(0)}p ke Entry • Ganti hanya jika kena SL / TP2',
+                        style: const TextStyle(
+                          color: AppColors.textMuted,
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                     if (isSelected) ...[
                       const SizedBox(height: 6),
                       const Text(

@@ -365,7 +365,7 @@ class AnalysisService:
                     if curr_price >= sl:
                         should_regenerate = True
                         reason = f"Zona Supply jebol sebelum terisi — harga (${curr_price:.2f}) menembus SL (${sl:.2f})."
-                    elif curr_price >= (entry_p - 1.20):
+                    elif curr_price >= (entry_p - 0.30):
                         # Limit Order filled! Lock ACTIVE tracking
                         setup["status"] = "ACTIVE"
                         setup["status_message"] = (
@@ -468,7 +468,7 @@ class AnalysisService:
                     if curr_price <= sl:
                         should_regenerate = True
                         reason = f"Zona Demand jebol sebelum terisi — harga (${curr_price:.2f}) menembus SL (${sl:.2f})."
-                    elif curr_price <= (entry_p + 1.20):
+                    elif curr_price <= (entry_p + 0.30):
                         setup["status"] = "ACTIVE"
                         setup["status_message"] = (
                             f"TERKUNCI • LIMIT TERJEMPUT di ${entry_p:.2f}! Posisi BUY aktif • SL ${sl:.2f} | TP1 ${tp1:.2f} (+{tp1_p_lbl}p)"
