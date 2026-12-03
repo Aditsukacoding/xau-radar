@@ -262,9 +262,10 @@ class ApiService {
     String symbol = 'XAUUSD',
     String action = 'ALL',
     String outcome = 'ALL',
+    String source = 'ALL',
     int limit = 40,
   }) async {
-    final url = '$baseUrl/signals/history/$symbol?action=$action&outcome=$outcome&limit=$limit';
+    final url = '$baseUrl/signals/history/$symbol?action=$action&outcome=$outcome&source=$source&limit=$limit';
     final response = await _getWithRetry(url, timeout: const Duration(seconds: 26));
     if (response.statusCode == 200) {
       return SignalHistoryResponseModel.fromJson(json.decode(response.body));

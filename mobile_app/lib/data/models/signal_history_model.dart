@@ -74,7 +74,8 @@ class SelfEvaluationModel {
 class SignalHistoryItemModel {
   final int id;
   final String symbol;
-  final String sourceType; // LIVE | AUDIT_14D
+  final String sourceType; // LIVE | ZONE_5M | ZONE_15M | ...
+  final String timeframe;
   final String action; // BUY | SELL
   final String actionLabel;
   final String executionType;
@@ -111,6 +112,7 @@ class SignalHistoryItemModel {
     required this.id,
     required this.symbol,
     required this.sourceType,
+    this.timeframe = '',
     required this.action,
     required this.actionLabel,
     required this.executionType,
@@ -147,8 +149,12 @@ class SignalHistoryItemModel {
   bool get isWin =>
       outcome == 'TP1_HIT' || outcome == 'TP2_HIT' || outcome == 'TP3_HIT';
   bool get isLoss => outcome == 'SL_HIT';
-  bool get isOpen => outcome == 'ACTIVE' || outcome == 'PENDING_LIMIT';
+  bool get isOpen => !isClosed;
   bool get isExpired => outcome == 'EXPIRED';
+  bool get isTechZone => sourceType.startsWith('ZONE_');
+  String get sourceBadgeLabel => isTechZone
+      ? 'ZONA ${timeframe.isNotEmpty ? timeframe : sourceType.replaceFirst('ZONE_', '')}'
+      : 'SINYAL AI';
 
   factory SignalHistoryItemModel.fromJson(Map<String, dynamic> json) {
     final created = parseUtcDateTime(json['created_at']?.toString());
@@ -156,6 +162,7 @@ class SignalHistoryItemModel {
       id: (json['id'] as num?)?.toInt() ?? 0,
       symbol: json['symbol']?.toString() ?? 'XAUUSD',
       sourceType: json['source_type']?.toString() ?? 'LIVE',
+      timeframe: json['timeframe']?.toString() ?? '',
       action: json['action']?.toString().toUpperCase() ?? 'SELL',
       actionLabel: json['action_label']?.toString() ?? '',
       executionType: json['execution_type']?.toString().toUpperCase() ?? 'LIMIT',

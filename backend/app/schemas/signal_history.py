@@ -6,7 +6,8 @@ from pydantic import BaseModel, ConfigDict, field_serializer
 class SignalHistoryItem(BaseModel):
     id: int
     symbol: str
-    source_type: str  # LIVE | AUDIT_14D
+    source_type: str  # LIVE | ZONE_5M | ZONE_15M | ...
+    timeframe: str = ""
     action: str  # BUY | SELL
     action_label: str
     execution_type: str

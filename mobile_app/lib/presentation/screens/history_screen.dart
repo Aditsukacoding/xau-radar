@@ -23,6 +23,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   bool _isSyncing = false;
   String? _error;
 
+  String _sourceFilter = 'ALL'; // ALL | ZONE | SIGNAL
   String _outcomeFilter = 'ALL'; // ALL | WIN | LOSS | OPEN
   String _actionFilter = 'ALL'; // ALL | BUY | SELL
   final Set<int> _expandedIds = {};
@@ -45,6 +46,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         symbol: 'XAUUSD',
         action: _actionFilter,
         outcome: _outcomeFilter,
+        source: _sourceFilter,
         limit: 40,
       );
       if (mounted) {
@@ -272,7 +274,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         ),
         const SizedBox(height: 5),
         const Text(
-          'Track record objektif SL & TP1–TP3 terhadap candle XAU/USD asli',
+          'Track record objektif Sinyal AI & Zona Teknikal (TP / BEP / SL) terhadap candle XAU/USD asli',
           style: TextStyle(
             color: AppColors.textMuted,
             fontSize: 11.5,
@@ -472,9 +474,23 @@ class _HistoryScreenState extends State<HistoryScreen> {
       children: [
         IosSegmentedControl<String>(
           fullWidth: true,
-          selectedValue: _outcomeFilter,
+          selectedValue: _sourceFilter,
           items: const {
             'ALL': 'Semua',
+            'ZONE': 'Zona Teknikal',
+            'SIGNAL': 'Sinyal AI',
+          },
+          onValueChanged: (val) {
+            setState(() => _sourceFilter = val);
+            _loadHistory(silent: true);
+          },
+        ),
+        const SizedBox(height: 9),
+        IosSegmentedControl<String>(
+          fullWidth: true,
+          selectedValue: _outcomeFilter,
+          items: const {
+            'ALL': 'Semua Status',
             'WIN': 'TP Hit',
             'LOSS': 'SL Hit',
             'OPEN': 'Aktif',
@@ -551,9 +567,16 @@ class _HistoryScreenState extends State<HistoryScreen> {
         outcomeIcon = LucideIcons.circleCheck;
         break;
       case 'TP1_HIT':
-        outcomeColor = AppColors.bullish;
-        outcomeLabel = 'TP1 HIT +${item.realizedPips.toStringAsFixed(0)}p';
-        outcomeIcon = LucideIcons.circleCheck;
+        if (!item.isClosed) {
+          outcomeColor = const Color(0xFF10B981);
+          final sign = item.realizedPips >= 0 ? '+' : '';
+          outcomeLabel = 'TP1 RUN $sign${item.realizedPips.toStringAsFixed(1)}p';
+          outcomeIcon = LucideIcons.activity;
+        } else {
+          outcomeColor = AppColors.bullish;
+          outcomeLabel = 'TP1 HIT +${item.realizedPips.toStringAsFixed(0)}p';
+          outcomeIcon = LucideIcons.circleCheck;
+        }
         break;
       case 'SL_HIT':
         outcomeColor = AppColors.bearish;
@@ -626,22 +649,27 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   ),
                 ),
                 const SizedBox(width: 6),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: AppColors.cyan.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: AppColors.cyan.withValues(alpha: 0.30), width: 0.7),
-                  ),
-                  child: const Text(
-                    'LIVE',
-                    style: TextStyle(
-                      color: AppColors.cyan,
-                      fontSize: 9,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.4,
-                    ),
-                  ),
+                Builder(
+                  builder: (_) {
+                    final badgeColor = item.isTechZone ? AppColors.gold : AppColors.cyan;
+                    return Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: badgeColor.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: badgeColor.withValues(alpha: 0.30), width: 0.7),
+                      ),
+                      child: Text(
+                        item.sourceBadgeLabel,
+                        style: TextStyle(
+                          color: badgeColor,
+                          fontSize: 9,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.4,
+                        ),
+                      ),
+                    );
+                  },
                 ),
                 const Spacer(),
                 Container(
@@ -695,7 +723,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   ),
                   Expanded(
                     flex: 10,
-                    child: _buildMiniLevel('TP3 (+${item.rewardTp3Pips.toStringAsFixed(0)}p)', '\$${item.takeProfit3.toStringAsFixed(2)}', AppColors.gold),
+                    child: item.takeProfit3 > 0
+                        ? _buildMiniLevel('TP3 (+${item.rewardTp3Pips.toStringAsFixed(0)}p)', '\$${item.takeProfit3.toStringAsFixed(2)}', AppColors.gold)
+                        : _buildMiniLevel('TP2 (+${item.rewardTp2Pips.toStringAsFixed(0)}p)', '\$${item.takeProfit2.toStringAsFixed(2)}', const Color(0xFF10B981)),
                   ),
                 ],
               ),

@@ -13,11 +13,12 @@ async def get_signal_history(
     symbol: str = "XAUUSD",
     action: str = Query("ALL", description="Filter direction: ALL, BUY, SELL"),
     outcome: str = Query("ALL", description="Filter outcome: ALL, WIN, LOSS, OPEN"),
+    source: str = Query("ALL", description="Filter source: ALL, SIGNAL, ZONE"),
     limit: int = Query(40, ge=5, le=80),
     db: Session = Depends(get_db),
 ):
     """
-    Returns complete verified Signal History & SL/TP Outcome Ledger (WIB timestamps)
+    Returns complete verified Signal & Technical Zone History & SL/TP Outcome Ledger (WIB timestamps)
     with Win Rate, Net Pips, BUY vs SELL breakdown, and MFE/MAE candle tracking.
     """
     return await SignalHistoryService.get_history_response(
@@ -25,6 +26,7 @@ async def get_signal_history(
         symbol=symbol.upper(),
         action_filter=action,
         outcome_filter=outcome,
+        source_filter=source,
         limit=limit,
         force_eval=False,
     )

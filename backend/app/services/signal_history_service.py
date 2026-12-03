@@ -571,6 +571,14 @@ class SignalHistoryService:
             .filter(TradeSignalHistory.symbol == sym)
             .delete(synchronize_session=False)
         )
+        try:
+            from app.models.locked_technical_zone import LockedTechnicalZone
+            db.query(LockedTechnicalZone).filter(
+                LockedTechnicalZone.symbol == sym,
+                LockedTechnicalZone.is_active == False,
+            ).delete(synchronize_session=False)
+        except Exception:
+            pass
         db.query(AnalysisReport).filter(AnalysisReport.symbol == sym).delete(synchronize_session=False)
         db.commit()
         cls._last_eval_ts.pop(sym, None)
@@ -908,12 +916,174 @@ class SignalHistoryService:
         return len(selected)
 
     @classmethod
+    def _build_zone_history_items(
+        cls,
+        db: Session,
+        symbol: str,
+        curr_price: float,
+    ) -> List[SignalHistoryItem]:
+        """Builds SignalHistoryItem entries from executed/closed LockedTechnicalZone records."""
+        import json as _json
+        from app.models.locked_technical_zone import LockedTechnicalZone
+
+        sym = symbol.upper()
+        try:
+            zone_rows = (
+                db.query(LockedTechnicalZone)
+                .filter(
+                    LockedTechnicalZone.symbol == sym,
+                    LockedTechnicalZone.status.in_(["RUNNING", "RUNNING_TP1_HIT", "TP2_HIT", "BEP_EXIT", "SL_HIT"]),
+                )
+                .order_by(
+                    desc(LockedTechnicalZone.closed_at),
+                    desc(LockedTechnicalZone.filled_at),
+                    desc(LockedTechnicalZone.locked_at),
+                )
+                .limit(80)
+                .all()
+            )
+        except Exception as err:
+            logger.debug(f"[SignalHistory] LockedTechnicalZone query skipped: {err}")
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            return []
+
+        out_items: List[SignalHistoryItem] = []
+        for z in zone_rows:
+            z_status = str(z.status or "").upper()
+            if z_status == "SL_HIT" and z.filled_at is None and abs(float(z.realized_pips or 0.0)) < 0.1:
+                continue
+
+            tf_upper = str(z.timeframe or "15m").upper()
+            act = str(z.action or "BUY").upper()
+            exec_t = str(z.execution_type or "LIMIT").upper()
+            entry_p = round(float(z.entry_price), 2)
+            sl_p = round(float(z.stop_loss), 2)
+            tp1_p = round(float(z.take_profit_1), 2)
+            tp2_p = round(float(z.take_profit_2), 2)
+            risk_p = round(float(z.risk_pips or 40.0), 1)
+            r1_p = round(float(z.reward_tp1_pips or 55.0), 1)
+            r2_p = round(float(z.reward_tp2_pips or 110.0), 1)
+
+            try:
+                methods_list = _json.loads(z.methods_json or "[]")
+                if not isinstance(methods_list, list):
+                    methods_list = []
+            except Exception:
+                methods_list = []
+            proof_txt = " + ".join(str(m) for m in methods_list)
+
+            if z_status in ("RUNNING", "RUNNING_TP1_HIT") and curr_price > 500.0:
+                live_fp = round(
+                    ((curr_price - entry_p) if act == "BUY" else (entry_p - curr_price)) * 10.0,
+                    1,
+                )
+                mfe_p = round(max(float(z.max_favorable_pips or 0.0), max(0.0, live_fp)), 1)
+            else:
+                live_fp = round(float(z.floating_pips or 0.0), 1)
+                mfe_p = round(float(z.max_favorable_pips or 0.0), 1)
+
+            trig_wib = MacroIntelligenceService.format_wib_id(z.filled_at) if z.filled_at else None
+            close_wib = MacroIntelligenceService.format_wib_id(z.closed_at) if z.closed_at else None
+
+            if z_status == "TP2_HIT":
+                mapped_outcome = "TP2_HIT"
+                is_closed = True
+                realized = round(abs(float(z.realized_pips or r2_p)), 1)
+                hit_p = tp2_p
+                note = (
+                    f"Zona PATEN {tf_upper} terjemput {trig_wib or '-'} → Target penuh TP2 (${tp2_p:.2f}) "
+                    f"tercapai pada {close_wib or '-'}. Profit: +{realized:.1f} pips (puncak +{mfe_p:.1f}p)."
+                )
+            elif z_status == "BEP_EXIT":
+                mapped_outcome = "TP1_HIT"
+                is_closed = True
+                realized = round(abs(float(z.realized_pips or (0.40 * r1_p))), 1)
+                hit_p = entry_p
+                note = (
+                    f"Zona PATEN {tf_upper} terjemput {trig_wib or '-'} → TP1 (+{r1_p:.0f}p) diamankan, "
+                    f"sisa lot ditutup BEP di ${entry_p:.2f} pada {close_wib or '-'}. Net profit: +{realized:.1f} pips."
+                )
+            elif z_status == "RUNNING_TP1_HIT":
+                mapped_outcome = "TP1_HIT"
+                is_closed = False
+                realized = live_fp
+                hit_p = tp1_p
+                note = (
+                    f"Zona PATEN {tf_upper} terjemput {trig_wib or '-'} → TP1 (${tp1_p:.2f}, +{r1_p:.0f}p) sudah HIT! "
+                    f"SL aman di BEP, posisi berjalan ({realized:+.1f} pips, puncak +{mfe_p:.1f}p) menuju TP2 (${tp2_p:.2f})."
+                )
+            elif z_status == "RUNNING":
+                mapped_outcome = "ACTIVE"
+                is_closed = False
+                realized = live_fp
+                hit_p = None
+                note = (
+                    f"Zona PATEN {tf_upper} terjemput {trig_wib or '-'} → Posisi sedang berjalan "
+                    f"({realized:+.1f} pips, puncak +{mfe_p:.1f}p)."
+                )
+            else:
+                mapped_outcome = "SL_HIT"
+                is_closed = True
+                realized = round(-abs(float(z.realized_pips or risk_p)), 1)
+                hit_p = sl_p
+                note = (
+                    f"Zona PATEN {tf_upper} terjemput {trig_wib or '-'} → Harga menyentuh Stop Loss (${sl_p:.2f}) "
+                    f"pada {close_wib or '-'} ({realized:.1f} pips). Sempat floating +{mfe_p:.1f}p."
+                )
+
+            locked_dt = z.locked_at or datetime.now(timezone.utc)
+            out_items.append(
+                SignalHistoryItem(
+                    id=100000 + int(z.id),
+                    symbol=sym,
+                    source_type=f"ZONE_{tf_upper}",
+                    timeframe=tf_upper,
+                    action=act,
+                    action_label=f"{act} {exec_t} (ZONA {tf_upper})",
+                    execution_type=exec_t,
+                    entry_zone=f"${float(z.zone_low):.2f} - ${float(z.zone_high):.2f}",
+                    entry_price=entry_p,
+                    stop_loss=sl_p,
+                    take_profit_1=tp1_p,
+                    take_profit_2=tp2_p,
+                    take_profit_3=0.0,
+                    risk_pips=risk_p,
+                    reward_tp1_pips=r1_p,
+                    reward_tp2_pips=r2_p,
+                    reward_tp3_pips=0.0,
+                    setup_quality_score=int(z.score or 78),
+                    mtf_alignment=f"ZONA PATEN • {tf_upper}",
+                    zone_proof=proof_txt,
+                    session_name="",
+                    outcome=mapped_outcome,
+                    is_closed=is_closed,
+                    triggered_at=z.filled_at,
+                    closed_at=z.closed_at,
+                    hit_price=hit_p,
+                    max_favorable_pips=mfe_p,
+                    max_adverse_pips=round(float(z.max_adverse_pips or 0.0), 1),
+                    realized_pips=realized,
+                    outcome_note=note,
+                    post_mortem=None,
+                    created_at=locked_dt,
+                    created_at_wib=MacroIntelligenceService.format_wib_id(locked_dt),
+                    triggered_at_wib=trig_wib,
+                    closed_at_wib=close_wib,
+                )
+            )
+        return out_items
+
+    @classmethod
     async def get_history_response(
         cls,
         db: Session,
         symbol: str = "XAUUSD",
         action_filter: str = "ALL",
         outcome_filter: str = "ALL",
+        source_filter: str = "ALL",
         limit: int = 40,
         force_eval: bool = False,
     ) -> SignalHistoryResponse:
@@ -954,6 +1124,38 @@ class SignalHistoryService:
         # 2. Re-evaluate open LIVE signal against latest 15m candles + spot price (45s cache unless force_eval)
         await cls.evaluate_open_signals(db, sym, curr_price=curr_price, force=force_eval)
 
+        # 2b. When user triggers manual Sync, also refresh PATEN locked zones on core timeframes
+        if force_eval:
+            import asyncio
+            from app.services.zone_lock_service import ZoneLockService
+            for lock_tf in ("5m", "15m", "1h"):
+                try:
+                    tf_cs = await asyncio.wait_for(
+                        provider.get_price_candles(symbol=sym, timeframe=lock_tf, count=220),
+                        timeout=4.0,
+                    )
+                    if tf_cs and len(tf_cs) >= 20:
+                        if curr_price > 500.0:
+                            last_c = dict(tf_cs[-1])
+                            last_c["close"] = curr_price
+                            last_c["high"] = max(float(last_c["high"]), curr_price)
+                            last_c["low"] = min(float(last_c["low"]), curr_price)
+                            tf_cs = list(tf_cs[:-1]) + [last_c]
+                        tf_calc = TechnicalCalculator.calculate_indicators(tf_cs)
+                        ZoneLockService.sync_and_get_zones(
+                            db=db,
+                            symbol=sym,
+                            timeframe=lock_tf,
+                            candles=tf_cs,
+                            curr_price=float(tf_calc["latest_price"]),
+                            fresh_analyzed_zones=tf_calc.get("analyzed_zones") or [],
+                        )
+                except Exception:
+                    try:
+                        db.rollback()
+                    except Exception:
+                        pass
+
         # 3. Query ONLY real-time LIVE records (zero backtest/demo data)
         all_rows = (
             db.query(TradeSignalHistory)
@@ -990,130 +1192,22 @@ class SignalHistoryService:
                 except Exception:
                     db.rollback()
 
-        # Compute transparent stats across all records (before UI filters)
-        wins = 0
-        losses = 0
-        expired = 0
-        active_or_pending = 0
-        tp1_hits = 0
-        tp2_hits = 0
-        tp3_hits = 0
-        sl_hits = 0
-        buy_count = 0
-        sell_count = 0
-        buy_wins = 0
-        sell_wins = 0
-        gross_win_pips = 0.0
-        gross_loss_pips = 0.0
-
-        for r in all_rows:
-            if r.action == "BUY":
-                buy_count += 1
-            elif r.action == "SELL":
-                sell_count += 1
-
-            o = r.outcome.upper()
-            if o == "TP1_HIT":
-                tp1_hits += 1
-                wins += 1
-                gross_win_pips += max(0.0, r.realized_pips)
-                if r.action == "BUY":
-                    buy_wins += 1
-                else:
-                    sell_wins += 1
-            elif o == "TP2_HIT":
-                tp2_hits += 1
-                wins += 1
-                gross_win_pips += max(0.0, r.realized_pips)
-                if r.action == "BUY":
-                    buy_wins += 1
-                else:
-                    sell_wins += 1
-            elif o == "TP3_HIT":
-                tp3_hits += 1
-                wins += 1
-                gross_win_pips += max(0.0, r.realized_pips)
-                if r.action == "BUY":
-                    buy_wins += 1
-                else:
-                    sell_wins += 1
-            elif o == "SL_HIT":
-                sl_hits += 1
-                losses += 1
-                gross_loss_pips += abs(r.realized_pips)
-            elif o == "EXPIRED":
-                expired += 1
-            else:
-                active_or_pending += 1
-
-        decided = wins + losses
-        win_rate = round((wins / decided) * 100.0, 1) if decided > 0 else 0.0
-        net_pips = round(gross_win_pips - gross_loss_pips, 1)
-        avg_win = round(gross_win_pips / wins, 1) if wins > 0 else 0.0
-        avg_loss = round(gross_loss_pips / losses, 1) if losses > 0 else 0.0
-        pf = round(gross_win_pips / gross_loss_pips, 2) if gross_loss_pips > 0 else (round(gross_win_pips, 2) if gross_win_pips > 0 else 0.0)
-
-        stats = SignalHistoryStats(
-            total_signals=len(all_rows),
-            closed_trades=decided,
-            active_or_pending=active_or_pending,
-            wins=wins,
-            losses=losses,
-            expired=expired,
-            tp1_hits=tp1_hits,
-            tp2_hits=tp2_hits,
-            tp3_hits=tp3_hits,
-            sl_hits=sl_hits,
-            buy_count=buy_count,
-            sell_count=sell_count,
-            buy_wins=buy_wins,
-            sell_wins=sell_wins,
-            win_rate_pct=win_rate,
-            net_pips=net_pips,
-            avg_win_pips=avg_win,
-            avg_loss_pips=avg_loss,
-            profit_factor=pf,
-        )
-
-        # Apply user UI filters
-        act_f = action_filter.upper()
-        out_f = outcome_filter.upper()
-        filtered: List[TradeSignalHistory] = []
-        for r in all_rows:
-            if act_f in ("BUY", "SELL") and r.action.upper() != act_f:
-                continue
-            o = r.outcome.upper()
-            if out_f == "WIN" and o not in ("TP1_HIT", "TP2_HIT", "TP3_HIT"):
-                continue
-            if out_f == "LOSS" and o != "SL_HIT":
-                continue
-            if out_f == "OPEN" and o not in ("PENDING_LIMIT", "ACTIVE"):
-                continue
-            filtered.append(r)
-
-        # Prioritize LIVE open signals at top, then chronological newest-first
-        filtered.sort(
-            key=lambda x: (
-                1 if (x.source_type == "LIVE" and not x.is_closed) else 0,
-                (_to_utc(x.created_at) or datetime.min.replace(tzinfo=timezone.utc)).timestamp(),
-            ),
-            reverse=True,
-        )
-
+        # Build SignalHistoryItem lists for LIVE AI Signals & Locked Technical Zones
         import json as _json
-        items: List[SignalHistoryItem] = []
-        for r in filtered[:limit]:
+        signal_items: List[SignalHistoryItem] = []
+        for r in all_rows:
             pm_obj = None
             if getattr(r, "post_mortem_json", None):
                 try:
                     pm_obj = _json.loads(r.post_mortem_json)
                 except Exception:
                     pm_obj = None
-            items.append(
+            signal_items.append(
                 SignalHistoryItem(
                     id=r.id,
                     symbol=r.symbol,
                     source_type=r.source_type,
+                    timeframe="M1–D1",
                     action=r.action,
                     action_label=r.action_label,
                     execution_type=r.execution_type,
@@ -1147,6 +1241,126 @@ class SignalHistoryService:
                     closed_at_wib=MacroIntelligenceService.format_wib_id(r.closed_at) if r.closed_at else None,
                 )
             )
+
+        src_f = (source_filter or "ALL").upper()
+        if src_f == "SIGNAL":
+            pool_items = signal_items
+        elif src_f == "ZONE":
+            pool_items = cls._build_zone_history_items(db, sym, curr_price)
+        else:
+            pool_items = signal_items + cls._build_zone_history_items(db, sym, curr_price)
+
+        # Compute transparent stats across the active source pool (before direction/outcome UI filters)
+        wins = 0
+        losses = 0
+        expired = 0
+        active_or_pending = 0
+        tp1_hits = 0
+        tp2_hits = 0
+        tp3_hits = 0
+        sl_hits = 0
+        buy_count = 0
+        sell_count = 0
+        buy_wins = 0
+        sell_wins = 0
+        gross_win_pips = 0.0
+        gross_loss_pips = 0.0
+
+        for it in pool_items:
+            if it.action == "BUY":
+                buy_count += 1
+            elif it.action == "SELL":
+                sell_count += 1
+
+            o = it.outcome.upper()
+            if o == "EXPIRED":
+                expired += 1
+            elif not it.is_closed:
+                active_or_pending += 1
+            elif o == "TP1_HIT":
+                tp1_hits += 1
+                wins += 1
+                gross_win_pips += max(0.0, it.realized_pips)
+                if it.action == "BUY":
+                    buy_wins += 1
+                else:
+                    sell_wins += 1
+            elif o == "TP2_HIT":
+                tp2_hits += 1
+                wins += 1
+                gross_win_pips += max(0.0, it.realized_pips)
+                if it.action == "BUY":
+                    buy_wins += 1
+                else:
+                    sell_wins += 1
+            elif o == "TP3_HIT":
+                tp3_hits += 1
+                wins += 1
+                gross_win_pips += max(0.0, it.realized_pips)
+                if it.action == "BUY":
+                    buy_wins += 1
+                else:
+                    sell_wins += 1
+            elif o == "SL_HIT":
+                sl_hits += 1
+                losses += 1
+                gross_loss_pips += abs(it.realized_pips)
+
+        decided = wins + losses
+        win_rate = round((wins / decided) * 100.0, 1) if decided > 0 else 0.0
+        net_pips = round(gross_win_pips - gross_loss_pips, 1)
+        avg_win = round(gross_win_pips / wins, 1) if wins > 0 else 0.0
+        avg_loss = round(gross_loss_pips / losses, 1) if losses > 0 else 0.0
+        pf = round(gross_win_pips / gross_loss_pips, 2) if gross_loss_pips > 0 else (round(gross_win_pips, 2) if gross_win_pips > 0 else 0.0)
+
+        stats = SignalHistoryStats(
+            total_signals=len(pool_items),
+            closed_trades=decided,
+            active_or_pending=active_or_pending,
+            wins=wins,
+            losses=losses,
+            expired=expired,
+            tp1_hits=tp1_hits,
+            tp2_hits=tp2_hits,
+            tp3_hits=tp3_hits,
+            sl_hits=sl_hits,
+            buy_count=buy_count,
+            sell_count=sell_count,
+            buy_wins=buy_wins,
+            sell_wins=sell_wins,
+            win_rate_pct=win_rate,
+            net_pips=net_pips,
+            avg_win_pips=avg_win,
+            avg_loss_pips=avg_loss,
+            profit_factor=pf,
+        )
+
+        # Apply user UI filters
+        act_f = action_filter.upper()
+        out_f = outcome_filter.upper()
+        filtered: List[SignalHistoryItem] = []
+        for it in pool_items:
+            if act_f in ("BUY", "SELL") and it.action.upper() != act_f:
+                continue
+            o = it.outcome.upper()
+            if out_f == "WIN" and o not in ("TP1_HIT", "TP2_HIT", "TP3_HIT"):
+                continue
+            if out_f == "LOSS" and o != "SL_HIT":
+                continue
+            if out_f == "OPEN" and it.is_closed:
+                continue
+            filtered.append(it)
+
+        # Prioritize active/running entries at top, then newest event timestamp descending
+        filtered.sort(
+            key=lambda x: (
+                1 if (not x.is_closed) else 0,
+                (_to_utc(x.closed_at or x.triggered_at or x.created_at) or datetime.min.replace(tzinfo=timezone.utc)).timestamp(),
+            ),
+            reverse=True,
+        )
+
+        items = filtered[:limit]
 
         self_eval = PostMortemService.build_adaptive_learning_profile(db, sym)
 
