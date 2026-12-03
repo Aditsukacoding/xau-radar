@@ -10,7 +10,7 @@ import '../../data/models/technical_indicators_model.dart';
 import '../../data/models/trade_setup_model.dart';
 import '../widgets/ios_glass_card.dart';
 import '../widgets/ios_segmented_control.dart';
-import '../widgets/candlestick_chart_widget.dart';
+import '../widgets/tv_lightweight_chart_widget.dart';
 import '../widgets/tradingview_chart_widget.dart';
 import '../widgets/trade_setup_card.dart';
 import '../widgets/market_analysis_card.dart';
@@ -99,7 +99,7 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
     try {
       final results = await Future.wait([
         _api.getTechnicalIndicators('XAUUSD', timeframe: tfQuery),
-        _api.getCandles('XAUUSD', timeframe: tfQuery, limit: 70).catchError((_) => <PriceCandleModel>[]),
+        _api.getCandles('XAUUSD', timeframe: tfQuery, limit: 120).catchError((_) => <PriceCandleModel>[]),
         _api.getLatestAnalysis(symbol: 'XAUUSD').then<TradeSetupModel?>((rep) => rep.tradeSetup).catchError((_) => null),
       ]);
 
@@ -227,14 +227,14 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
                           ),
                         ),
 
-                        // Mode Chart Toggle: Chart Zona AI (SMC/OB/FVG/SNR/OTE Overlay) vs TradingView
+                        // Mode Chart Toggle: TradingView Zona AI (SMC/OB/FVG/SNR/OTE) vs TradingView Full
                         Row(
                           children: [
                             Expanded(
                               child: IosSegmentedControl<String>(
                                 items: const {
-                                  'ZONA': 'Chart Zona AI',
-                                  'TRADINGVIEW': 'TradingView',
+                                  'ZONA': 'TV Zona AI',
+                                  'TRADINGVIEW': 'TradingView Full',
                                 },
                                 selectedValue: _chartMode,
                                 onValueChanged: (mode) => setState(() => _chartMode = mode),
@@ -244,13 +244,11 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
                         ),
                         const SizedBox(height: 12),
 
-                        // Interactive Chart: Institutional Visual Zones OR TradingView Live
+                        // Interactive Chart: TradingView Lightweight + Institutional Zones OR TradingView Full
                         if (_chartMode == 'ZONA' && _candles.isNotEmpty)
-                          CandlestickChartWidget(
+                          TvLightweightChartWidget(
                             candles: _candles,
                             indicators: _indicators,
-                            supportLevels: _indicators?.supportLevels ?? const [],
-                            resistanceLevels: _indicators?.resistanceLevels ?? const [],
                             activeTimeframe: _activeTimeframe,
                             onTimeframeChanged: _onTimeframeChanged,
                             tradeSetup: _tradeSetup,

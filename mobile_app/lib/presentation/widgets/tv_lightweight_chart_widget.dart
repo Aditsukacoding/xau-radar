@@ -1,0 +1,499 @@
+import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import '../../core/constants/app_colors.dart';
+import '../../core/utils/wib_date_time.dart';
+import '../../data/models/price_candle_model.dart';
+import '../../data/models/technical_indicators_model.dart';
+import '../../data/models/trade_setup_model.dart';
+import 'ios_glass_card.dart';
+import 'ios_segmented_control.dart';
+import 'tv_lightweight_embed.dart' as tv_lw;
+
+class TvLightweightChartWidget extends StatefulWidget {
+  final List<PriceCandleModel> candles;
+  final TechnicalIndicatorsModel? indicators;
+  final String activeTimeframe;
+  final ValueChanged<String> onTimeframeChanged;
+  final TradeSetupModel? tradeSetup;
+  final String feedSource;
+
+  const TvLightweightChartWidget({
+    super.key,
+    required this.candles,
+    this.indicators,
+    required this.activeTimeframe,
+    required this.onTimeframeChanged,
+    this.tradeSetup,
+    this.feedSource = 'FOREX.com • Spot',
+  });
+
+  @override
+  State<TvLightweightChartWidget> createState() => _TvLightweightChartWidgetState();
+}
+
+class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
+  Color _priceFlashColor = Colors.transparent;
+
+  bool _showSmcObFvg = true;
+  bool _showSnrFlip = true;
+  bool _showOteLiq = true;
+  bool _showEmaVwap = true;
+  bool _showSetupOverlay = true;
+
+  @override
+  void didUpdateWidget(covariant TvLightweightChartWidget oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.candles.isNotEmpty && oldWidget.candles.isNotEmpty) {
+      final oldClose = oldWidget.candles.last.close;
+      final newClose = widget.candles.last.close;
+      if (newClose != oldClose) {
+        setState(() {
+          _priceFlashColor = newClose > oldClose
+              ? AppColors.bullish.withValues(alpha: 0.28)
+              : AppColors.bearish.withValues(alpha: 0.28);
+        });
+        Future.delayed(const Duration(milliseconds: 380), () {
+          if (mounted) {
+            setState(() {
+              _priceFlashColor = Colors.transparent;
+            });
+          }
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.candles.isEmpty) {
+      return Container(
+        height: 430,
+        alignment: Alignment.center,
+        child: const Text(
+          'Memuat TradingView Zona AI...',
+          style: TextStyle(color: AppColors.textMuted),
+        ),
+      );
+    }
+
+    final latestCandle = widget.candles.last;
+    final double diff = latestCandle.close - latestCandle.open;
+    final double diffPct =
+        latestCandle.open != 0 ? (diff / latestCandle.open) * 100 : 0.0;
+    final ind = widget.indicators;
+
+    return IosGlassCard(
+      padding: EdgeInsets.zero,
+      borderRadius: 22,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // 1. Header: Title, Engine Badge, Timeframe Selector
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 14, 14, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: AppColors.primary.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: AppColors.primary.withValues(alpha: 0.4),
+                          width: 0.8,
+                        ),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(LucideIcons.candlestickChart, size: 12, color: AppColors.primary),
+                          SizedBox(width: 4),
+                          Text(
+                            'XAU/USD',
+                            style: TextStyle(
+                              color: AppColors.primary,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.4,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: const Color(0x2010B981),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: const Color(0x6010B981), width: 0.8),
+                        ),
+                        child: Text(
+                          '${widget.feedSource} • TV Engine',
+                          style: const TextStyle(
+                            color: Color(0xFF10B981),
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    const Text(
+                      '60 FPS',
+                      style: TextStyle(
+                        color: AppColors.textMuted,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: IosSegmentedControl<String>(
+                    items: const {
+                      '5m': '5M',
+                      '15m': '15M',
+                      '30m': '30M',
+                      '1h': '1H',
+                      '4h': '4H',
+                      '1d': '1D',
+                    },
+                    selectedValue: widget.activeTimeframe.toLowerCase(),
+                    onValueChanged: widget.onTimeframeChanged,
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // 2. Live Price Bar + Setup Mini Badges
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 240),
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: _priceFlashColor,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        '\$${latestCandle.close.toStringAsFixed(2)}',
+                        style: TextStyle(
+                          color: latestCandle.isBullish ? AppColors.bullish : AppColors.bearish,
+                          fontSize: 22.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.5,
+                          fontFamily: 'DMSans',
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Row(
+                      children: [
+                        Text(
+                          latestCandle.timestamp.formatWibFull(),
+                          style: const TextStyle(color: AppColors.textMuted, fontSize: 10.5),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          '${diff >= 0 ? '+' : ''}${diff.toStringAsFixed(2)} (${diffPct >= 0 ? '+' : ''}${diffPct.toStringAsFixed(2)}%)',
+                          style: TextStyle(
+                            color: diff >= 0 ? AppColors.bullish : AppColors.bearish,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            fontFamily: 'DMSans',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                if (widget.tradeSetup != null && widget.tradeSetup!.entryPrice > 0)
+                  Row(
+                    children: [
+                      _buildMiniLevelBadge('SL', widget.tradeSetup!.stopLoss, AppColors.bearish),
+                      const SizedBox(width: 4),
+                      _buildMiniLevelBadge('TP1', widget.tradeSetup!.takeProfit1, AppColors.bullish),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+
+          // 3. Interactive Institutional Layer Toggles
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 2, 14, 8),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _buildLayerChip(
+                    label: 'OB / FVG',
+                    active: _showSmcObFvg,
+                    color: const Color(0xFF10B981),
+                    onTap: () => setState(() => _showSmcObFvg = !_showSmcObFvg),
+                  ),
+                  const SizedBox(width: 6),
+                  _buildLayerChip(
+                    label: 'SNR / Flip',
+                    active: _showSnrFlip,
+                    color: AppColors.cyan,
+                    onTap: () => setState(() => _showSnrFlip = !_showSnrFlip),
+                  ),
+                  const SizedBox(width: 6),
+                  _buildLayerChip(
+                    label: 'OTE / Liq',
+                    active: _showOteLiq,
+                    color: AppColors.gold,
+                    onTap: () => setState(() => _showOteLiq = !_showOteLiq),
+                  ),
+                  const SizedBox(width: 6),
+                  _buildLayerChip(
+                    label: 'EMA / VWAP',
+                    active: _showEmaVwap,
+                    color: AppColors.purple,
+                    onTap: () => setState(() => _showEmaVwap = !_showEmaVwap),
+                  ),
+                  if (widget.tradeSetup != null && widget.tradeSetup!.entryPrice > 0) ...[
+                    const SizedBox(width: 6),
+                    _buildLayerChip(
+                      label: 'Setup ${widget.tradeSetup!.action}',
+                      active: _showSetupOverlay,
+                      color: widget.tradeSetup!.action == 'BUY'
+                          ? AppColors.bullish
+                          : AppColors.bearish,
+                      onTap: () => setState(() => _showSetupOverlay = !_showSetupOverlay),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const Divider(height: 1, color: AppColors.borderSubtle),
+
+          // 4. TradingView Lightweight Interactive Engine + Synchronized Institutional Zones
+          ClipRect(
+            child: tv_lw.buildTvLightweightWidget(
+              candles: widget.candles,
+              indicators: ind,
+              tradeSetup: widget.tradeSetup,
+              timeframe: widget.activeTimeframe,
+              showSmcObFvg: _showSmcObFvg,
+              showSnrFlip: _showSnrFlip,
+              showOteLiq: _showOteLiq,
+              showEmaVwap: _showEmaVwap,
+              showSetup: _showSetupOverlay,
+              onTimeframeChanged: widget.onTimeframeChanged,
+              height: 430,
+            ),
+          ),
+          const Divider(height: 1, color: AppColors.borderSubtle),
+
+          // 5. Institutional Telemetry Strip (SMC, MMXM, Range, MACD, VWAP, Sweep, Div)
+          if (ind != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  _buildMetricPill(
+                    'SMC: ${ind.smcEvent}',
+                    ind.smcBias == 'BULLISH'
+                        ? AppColors.bullish
+                        : (ind.smcBias == 'BEARISH' ? AppColors.bearish : AppColors.gold),
+                  ),
+                  _buildMetricPill(
+                    'MMXM: ${ind.mmxmModel}',
+                    ind.mmxmBias == 'BULLISH'
+                        ? AppColors.bullish
+                        : (ind.mmxmBias == 'BEARISH' ? AppColors.bearish : AppColors.cyan),
+                  ),
+                  _buildMetricPill(
+                    '${ind.rangeZone} ${ind.rangePct.toStringAsFixed(0)}%',
+                    ind.rangeZone == 'DISCOUNT'
+                        ? AppColors.bullish
+                        : (ind.rangeZone == 'PREMIUM' ? AppColors.bearish : AppColors.gold),
+                  ),
+                  _buildMetricPill(
+                    'MACD: ${ind.macdBias}',
+                    ind.macdBias == 'BULLISH'
+                        ? AppColors.bullish
+                        : (ind.macdBias == 'BEARISH' ? AppColors.bearish : AppColors.textMuted),
+                  ),
+                  if (ind.vwap != null)
+                    _buildMetricPill(
+                      'VWAP: \$${ind.vwap!.toStringAsFixed(1)} (${ind.priceVsVwap})',
+                      AppColors.purple,
+                    ),
+                  if (ind.sweepSignal != 'NONE')
+                    _buildMetricPill('SWEEP: ${ind.sweepSignal}', AppColors.gold),
+                  if (ind.rsiDivergence != 'NONE')
+                    _buildMetricPill(ind.rsiDivergence, AppColors.cyan),
+                ],
+              ),
+            ),
+
+          // 6. Gesture Hint + Color Legend Footer
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 6, 14, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 4,
+                  children: [
+                    _buildLegendItem('EMA 9', AppColors.maSlow),
+                    _buildLegendItem('EMA 21', AppColors.maFast),
+                    _buildLegendItem('VWAP', AppColors.purple),
+                    _buildLegendItem('OB', AppColors.bullish),
+                    _buildLegendItem('FVG', AppColors.cyan),
+                    _buildLegendItem('OTE', AppColors.gold),
+                  ],
+                ),
+                const SizedBox(height: 5),
+                const Text(
+                  'Cubit / scroll zoom • Geser pan • Tarik skala harga kanan',
+                  style: TextStyle(
+                    color: AppColors.textTertiary,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLayerChip({
+    required String label,
+    required bool active,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+        decoration: BoxDecoration(
+          color: active ? color.withValues(alpha: 0.16) : AppColors.surfaceInset,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: active ? color.withValues(alpha: 0.55) : AppColors.border,
+            width: 0.9,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(
+                color: active ? color : AppColors.textTertiary,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(
+                color: active ? color : AppColors.textMuted,
+                fontSize: 10,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMetricPill(String text, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: color.withValues(alpha: 0.30), width: 0.7),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: color,
+          fontSize: 9.5,
+          fontWeight: FontWeight.w700,
+          fontFamily: 'DMSans',
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMiniLevelBadge(String tag, double price, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: color.withValues(alpha: 0.35), width: 0.7),
+      ),
+      child: Text(
+        '$tag \$${price.toStringAsFixed(1)}',
+        style: TextStyle(
+          color: color,
+          fontSize: 9.5,
+          fontWeight: FontWeight.w800,
+          fontFamily: 'DMSans',
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLegendItem(String label, Color color) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 8,
+          height: 2.5,
+          decoration: BoxDecoration(
+            color: color,
+            borderRadius: BorderRadius.circular(2),
+          ),
+        ),
+        const SizedBox(width: 4),
+        Text(
+          label,
+          style: const TextStyle(
+            color: AppColors.textMuted,
+            fontSize: 9.5,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ],
+    );
+  }
+}

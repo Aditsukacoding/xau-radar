@@ -198,9 +198,21 @@ class _TradingViewChartWidgetState extends State<TradingViewChartWidget> {
                   ),
                 ),
                 const SizedBox(width: 4),
-                const Text(
-                  'Detik/Realtime',
-                  style: TextStyle(color: AppColors.textMuted, fontSize: 10, fontStyle: FontStyle.italic),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2.5),
+                  decoration: BoxDecoration(
+                    color: AppColors.gold.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(5),
+                    border: Border.all(color: AppColors.gold.withValues(alpha: 0.35), width: 0.8),
+                  ),
+                  child: const Text(
+                    'Pivot SNR • EMA • VWAP',
+                    style: TextStyle(
+                      color: AppColors.gold,
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
                 ),
               ],
             ),
