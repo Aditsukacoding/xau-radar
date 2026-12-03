@@ -331,6 +331,27 @@ class LiveDataProvider(BaseDataProvider):
 
                     if candles and len(candles) >= 15:
                         res_out = candles[-count:]
+                        # Align COMEX Futures (GC=F) OHLC cleanly onto FOREXCOM:XAUUSD Spot price coordinates!
+                        # Prevents +/- 60-70p Futures contango basis from causing phantom crash bars & false M15 SL hits.
+                        if "XAU" in sym_clean:
+                            try:
+                                spot_snap = await self.get_latest_price(sym_clean)
+                                spot_p = float((spot_snap or {}).get("current_price") or 0.0)
+                                raw_last = float(res_out[-1]["close"])
+                                if spot_p > 500.0 and 0.05 <= abs(raw_last - spot_p) <= 150.0:
+                                    basis = round(raw_last - spot_p, 2)
+                                    res_out = [
+                                        {
+                                            **c,
+                                            "open": round(float(c["open"]) - basis, 2),
+                                            "high": round(float(c["high"]) - basis, 2),
+                                            "low": round(float(c["low"]) - basis, 2),
+                                            "close": round(float(c["close"]) - basis, 2),
+                                        }
+                                        for c in res_out
+                                    ]
+                            except Exception as align_err:
+                                logger.debug(f"Spot basis alignment skipped for {sym_clean} {tf}: {align_err}")
                         LiveDataProvider._candle_cache[cache_key] = res_out
                         LiveDataProvider._candle_cache_time[cache_key] = now_ts
                         return res_out

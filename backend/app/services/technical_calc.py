@@ -102,10 +102,22 @@ class TechnicalCalculator:
             sorted_candles, latest_price, swing_lows, swing_highs, atr_14
         )
 
-        # 6b. Authentic Structural Supply/Demand & Flip Zones with Touch/Rejection Proof
+        # 6b. Authentic Structural Supply/Demand & Flip Zones (SNR + SBR/RBS)
         structural_demands, structural_supplies = TechnicalCalculator._detect_structural_zones(
             sorted_candles, latest_price, atr_14
         )
+
+        # 6c. Full Institutional Technical Suite: SMC (BOS/CHoCH, OB, FVG, Liquidity/Sweeps),
+        #     Premium/Discount + Fib OTE (0.618-0.786), MMXM (MMBM/MMSM), & MACD/VWAP/RSI Divergence
+        smc_structure = TechnicalCalculator._detect_smc_structure(sorted_candles, atr_14)
+        order_blocks = TechnicalCalculator._detect_order_blocks(sorted_candles, latest_price, atr_14)
+        fair_value_gaps = TechnicalCalculator._detect_fvg(sorted_candles, latest_price, atr_14)
+        liquidity = TechnicalCalculator._detect_liquidity_and_sweeps(sorted_candles, latest_price, atr_14)
+        pd_ote = TechnicalCalculator._detect_premium_discount_ote(sorted_candles, latest_price)
+        mmxm = TechnicalCalculator._detect_mmxm_model(
+            sorted_candles, smc_structure, liquidity, pd_ote, order_blocks, fair_value_gaps
+        )
+        macd_vwap_div = TechnicalCalculator._calculate_macd_vwap_divergence(sorted_candles, closes, latest_price)
 
         # 7. Micro Price Action Signal (last 3 candles)
         price_action, pa_note = TechnicalCalculator._detect_price_action(sorted_candles, ema_9, ema_21)
@@ -114,6 +126,18 @@ class TechnicalCalculator:
         trend_direction, trend_summary = TechnicalCalculator._determine_trend(
             latest_price, ema_9, ema_21, sma_20, sma_50, rsi_14, pa_note
         )
+        inst_bits = [
+            f"SMC: {smc_structure.get('event', 'CONSOLIDATION')}",
+            f"MMXM: {mmxm.get('model', 'NEUTRAL')}",
+            f"Range: {pd_ote.get('zone', 'EQUILIBRIUM')} ({pd_ote.get('range_pct', 50):.0f}%)",
+            f"MACD: {macd_vwap_div.get('macd_bias', 'NEUTRAL')}",
+            f"VWAP: {macd_vwap_div.get('price_vs_vwap', 'AT')}",
+        ]
+        if liquidity.get("sweep_signal") and liquidity.get("sweep_signal") != "NONE":
+            inst_bits.append(f"Sweep: {liquidity['sweep_signal']}")
+        if macd_vwap_div.get("rsi_divergence") and macd_vwap_div.get("rsi_divergence") != "NONE":
+            inst_bits.append(macd_vwap_div["rsi_divergence"])
+        enriched_summary = f"{trend_summary} [{' | '.join(inst_bits)}]"
 
         return {
             "latest_price": latest_price,
@@ -137,7 +161,14 @@ class TechnicalCalculator:
             "resistance_levels": resistances,
             "structural_demand_zones": structural_demands,
             "structural_supply_zones": structural_supplies,
-            "summary": trend_summary,
+            "smc_structure": smc_structure,
+            "order_blocks": order_blocks,
+            "fair_value_gaps": fair_value_gaps,
+            "liquidity": liquidity,
+            "premium_discount_ote": pd_ote,
+            "mmxm": mmxm,
+            "macd_vwap_div": macd_vwap_div,
+            "summary": enriched_summary,
         }
 
     @staticmethod
@@ -501,26 +532,479 @@ class TechnicalCalculator:
                 if dist_pips < 12.0 or dist_pips > 600.0:
                     continue
 
+                eff_touches = max(touches, len(cl))
+                eff_rej = max(rejections, 1 if len(cl) >= 2 else 0)
+                # Penalize over-tested exhausted liquidity shelves (>= 7 touches = EQH/EQL trap awaiting sweep!)
+                is_exhausted = eff_touches >= 7 and ("FLIP" not in z_type)
+
                 zones.append({
                     "price": z_mid,
                     "low": z_low,
                     "high": z_high,
-                    "touches": max(touches, len(cl)),
-                    "rejections": max(rejections, 1 if len(cl) >= 2 else 0),
+                    "touches": eff_touches,
+                    "rejections": eff_rej,
                     "zone_type": z_type,
+                    "is_exhausted": is_exhausted,
                     "distance_pips": dist_pips,
                 })
 
-            # Rank by reaction proof (rejections + touches) and Flip bonus
-            zones.sort(
-                key=lambda z: (
-                    z["rejections"] * 2.2 + z["touches"] * 1.1 + (1.5 if "FLIP" in z["zone_type"] else 0.0)
-                ),
-                reverse=True,
-            )
+            # Reward fresh/clean SNR & Flip zones (1-5 touches with rejections); penalize >= 7-touch liquidity traps
+            def _snr_score(z: Dict[str, Any]) -> float:
+                t = int(z["touches"])
+                r = int(z["rejections"])
+                fresh_bonus = 2.6 if (1 <= t <= 5 and r >= 1) else (0.4 if t <= 6 else -5.0)
+                flip_bonus = 2.2 if "FLIP" in z["zone_type"] else 0.0
+                return min(r, 4) * 2.0 + min(t, 5) * 0.9 + fresh_bonus + flip_bonus
+
+            zones.sort(key=_snr_score, reverse=True)
             return zones[:5]
 
         return build_proven_zones(raw_demand, is_supply=False), build_proven_zones(raw_supply, is_supply=True)
+
+    @staticmethod
+    def _detect_smc_structure(
+        candles: List[Dict[str, Any]],
+        atr_14: float,
+    ) -> Dict[str, Any]:
+        """Detects chronological Smart Money Concepts structure: HH/HL vs LH/LL, BOS, and CHoCH."""
+        recent = candles[-80:] if len(candles) > 80 else candles
+        n = len(recent)
+        if n < 12:
+            return {
+                "event": "CONSOLIDATION",
+                "structure_bias": "SIDEWAYS",
+                "last_swing_high": None,
+                "last_swing_low": None,
+                "break_level": None,
+                "summary": "Struktur SMC masih konsolidasi.",
+            }
+
+        win = 2
+        swing_highs: List[Tuple[int, float]] = []
+        swing_lows: List[Tuple[int, float]] = []
+        for i in range(win, n - win):
+            h = float(recent[i]["high"])
+            l = float(recent[i]["low"])
+            if all(h >= float(recent[j]["high"]) for j in range(i - win, i + win + 1) if j != i):
+                swing_highs.append((i, round(h, 2)))
+            if all(l <= float(recent[j]["low"]) for j in range(i - win, i + win + 1) if j != i):
+                swing_lows.append((i, round(l, 2)))
+
+        # Infer prior macro swing trend before the final few bars
+        prior_bias = "SIDEWAYS"
+        if len(swing_highs) >= 2 and len(swing_lows) >= 2:
+            hh = swing_highs[-1][1] > swing_highs[-2][1]
+            hl = swing_lows[-1][1] > swing_lows[-2][1]
+            lh = swing_highs[-1][1] < swing_highs[-2][1]
+            ll = swing_lows[-1][1] < swing_lows[-2][1]
+            if hh and hl:
+                prior_bias = "BULLISH"
+            elif lh and ll:
+                prior_bias = "BEARISH"
+            elif swing_highs[-1][1] > swing_highs[-2][1] or swing_lows[-1][1] > swing_lows[-2][1]:
+                prior_bias = "BULLISH"
+            elif swing_highs[-1][1] < swing_highs[-2][1] or swing_lows[-1][1] < swing_lows[-2][1]:
+                prior_bias = "BEARISH"
+
+        ref_sh = swing_highs[-1][1] if swing_highs else round(max(float(c["high"]) for c in recent[:-3]), 2)
+        ref_sl = swing_lows[-1][1] if swing_lows else round(min(float(c["low"]) for c in recent[:-3]), 2)
+        ref_sh_idx = swing_highs[-1][0] if swing_highs else 0
+        ref_sl_idx = swing_lows[-1][0] if swing_lows else 0
+
+        # Check recent bar closes breaking protected swing levels
+        event = "CONSOLIDATION"
+        struct_bias = prior_bias
+        break_level: Optional[float] = None
+        buf = max(0.25, atr_14 * 0.08)
+
+        bull_broke = any(float(recent[k]["close"]) > (ref_sh + buf) for k in range(max(ref_sh_idx + 1, n - 10), n))
+        bear_broke = any(float(recent[k]["close"]) < (ref_sl - buf) for k in range(max(ref_sl_idx + 1, n - 10), n))
+
+        if bull_broke and not bear_broke:
+            break_level = ref_sh
+            struct_bias = "BULLISH"
+            event = "BULLISH_CHOCH" if prior_bias == "BEARISH" else "BULLISH_BOS"
+        elif bear_broke and not bull_broke:
+            break_level = ref_sl
+            struct_bias = "BEARISH"
+            event = "BEARISH_CHOCH" if prior_bias == "BULLISH" else "BEARISH_BOS"
+        elif bull_broke and bear_broke:
+            last_close = float(recent[-1]["close"])
+            if last_close >= ref_sh:
+                event, struct_bias, break_level = "BULLISH_CHOCH", "BULLISH", ref_sh
+            else:
+                event, struct_bias, break_level = "BEARISH_CHOCH", "BEARISH", ref_sl
+
+        summary_map = {
+            "BULLISH_BOS": f"Bullish BOS terkonfirmasi di atas swing high ${ref_sh:.2f} (kelanjutan struktur naik).",
+            "BULLISH_CHOCH": f"Bullish CHoCH menembus LH ${ref_sh:.2f} (perubahan karakter struktur ke naik).",
+            "BEARISH_BOS": f"Bearish BOS terkonfirmasi di bawah swing low ${ref_sl:.2f} (kelanjutan struktur turun).",
+            "BEARISH_CHOCH": f"Bearish CHoCH menembus HL ${ref_sl:.2f} (perubahan karakter struktur ke turun).",
+            "CONSOLIDATION": f"Struktur SMC {struct_bias} bergerak di antara SL ${ref_sl:.2f} dan SH ${ref_sh:.2f}.",
+        }
+        return {
+            "event": event,
+            "structure_bias": struct_bias,
+            "last_swing_high": ref_sh,
+            "last_swing_low": ref_sl,
+            "break_level": break_level,
+            "summary": summary_map.get(event, ""),
+        }
+
+    @staticmethod
+    def _detect_order_blocks(
+        candles: List[Dict[str, Any]],
+        current_price: float,
+        atr_14: float,
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """Detects unmitigated Bullish & Bearish Institutional Order Blocks backed by ATR displacement."""
+        recent = candles[-90:] if len(candles) > 90 else candles
+        n = len(recent)
+        bullish_obs: List[Dict[str, Any]] = []
+        bearish_obs: List[Dict[str, Any]] = []
+        if n < 6:
+            return {"bullish_obs": bullish_obs, "bearish_obs": bearish_obs}
+
+        disp_min = max(1.20, atr_14 * 1.05)
+
+        for i in range(1, n - 3):
+            o_i, h_i, l_i, c_i = float(recent[i]["open"]), float(recent[i]["high"]), float(recent[i]["low"]), float(recent[i]["close"])
+            body_i = abs(c_i - o_i)
+
+            # Candidate Bullish OB: bearish candle right before strong bullish displacement breaking h_i
+            if c_i < o_i or body_i <= max(0.35, atr_14 * 0.25):
+                for j in range(i + 1, min(i + 3, n - 1)):
+                    disp = float(recent[j]["close"]) - float(recent[j]["open"])
+                    if disp >= disp_min and float(recent[j]["close"]) > h_i:
+                        mitigated = any(float(recent[k]["close"]) < (l_i - 0.30) for k in range(j + 1, n - 1))
+                        mid = round((l_i + h_i) / 2.0, 2)
+                        dist_p = round(abs(current_price - mid) * 10.0, 1)
+                        if not mitigated and mid < current_price - 0.60 and 15.0 <= dist_p <= 520.0:
+                            z_low = round(max(mid - 0.85, l_i), 2)
+                            z_high = round(min(mid + 0.85, h_i), 2)
+                            bullish_obs.append({
+                                "price": mid,
+                                "low": min(z_low, z_high),
+                                "high": max(z_low, z_high),
+                                "displacement_atr": round(disp / max(0.5, atr_14), 2),
+                                "distance_pips": dist_p,
+                                "zone_type": "SMC_OB",
+                            })
+                        break
+
+            # Candidate Bearish OB: bullish candle right before strong bearish displacement breaking l_i
+            if c_i > o_i or body_i <= max(0.35, atr_14 * 0.25):
+                for j in range(i + 1, min(i + 3, n - 1)):
+                    disp = float(recent[j]["open"]) - float(recent[j]["close"])
+                    if disp >= disp_min and float(recent[j]["close"]) < l_i:
+                        mitigated = any(float(recent[k]["close"]) > (h_i + 0.30) for k in range(j + 1, n - 1))
+                        mid = round((l_i + h_i) / 2.0, 2)
+                        dist_p = round(abs(mid - current_price) * 10.0, 1)
+                        if not mitigated and mid > current_price + 0.60 and 15.0 <= dist_p <= 520.0:
+                            z_low = round(max(mid - 0.85, l_i), 2)
+                            z_high = round(min(mid + 0.85, h_i), 2)
+                            bearish_obs.append({
+                                "price": mid,
+                                "low": min(z_low, z_high),
+                                "high": max(z_low, z_high),
+                                "displacement_atr": round(disp / max(0.5, atr_14), 2),
+                                "distance_pips": dist_p,
+                                "zone_type": "SMC_OB",
+                            })
+                        break
+
+        bullish_obs.sort(key=lambda z: (z["distance_pips"] < 40.0, -z["displacement_atr"], z["distance_pips"]))
+        bearish_obs.sort(key=lambda z: (z["distance_pips"] < 40.0, -z["displacement_atr"], z["distance_pips"]))
+        return {"bullish_obs": bullish_obs[:4], "bearish_obs": bearish_obs[:4]}
+
+    @staticmethod
+    def _detect_fvg(
+        candles: List[Dict[str, Any]],
+        current_price: float,
+        atr_14: float,
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """Detects unfilled 3-candle ICT Fair Value Gaps (imbalance zones)."""
+        recent = candles[-80:] if len(candles) > 80 else candles
+        n = len(recent)
+        bullish_fvgs: List[Dict[str, Any]] = []
+        bearish_fvgs: List[Dict[str, Any]] = []
+        if n < 5:
+            return {"bullish_fvgs": bullish_fvgs, "bearish_fvgs": bearish_fvgs}
+
+        min_gap = max(0.40, atr_14 * 0.14)
+        for i in range(2, n - 1):
+            c0_h, c0_l = float(recent[i - 2]["high"]), float(recent[i - 2]["low"])
+            c2_h, c2_l = float(recent[i]["high"]), float(recent[i]["low"])
+
+            # Bullish FVG: gap between candle[i-2].high and candle[i].low
+            if c2_l - c0_h >= min_gap:
+                filled = any(float(recent[k]["low"]) <= c0_h + 0.15 for k in range(i + 1, n - 1))
+                mid = round((c0_h + c2_l) / 2.0, 2)
+                dist_p = round(abs(current_price - mid) * 10.0, 1)
+                if not filled and mid < current_price - 0.50 and 15.0 <= dist_p <= 520.0:
+                    bullish_fvgs.append({
+                        "price": mid,
+                        "low": round(c0_h, 2),
+                        "high": round(c2_l, 2),
+                        "gap_pips": round((c2_l - c0_h) * 10.0, 1),
+                        "distance_pips": dist_p,
+                        "zone_type": "SMC_FVG",
+                    })
+
+            # Bearish FVG: gap between candle[i].high and candle[i-2].low
+            if c0_l - c2_h >= min_gap:
+                filled = any(float(recent[k]["high"]) >= c0_l - 0.15 for k in range(i + 1, n - 1))
+                mid = round((c2_h + c0_l) / 2.0, 2)
+                dist_p = round(abs(mid - current_price) * 10.0, 1)
+                if not filled and mid > current_price + 0.50 and 15.0 <= dist_p <= 520.0:
+                    bearish_fvgs.append({
+                        "price": mid,
+                        "low": round(c2_h, 2),
+                        "high": round(c0_l, 2),
+                        "gap_pips": round((c0_l - c2_h) * 10.0, 1),
+                        "distance_pips": dist_p,
+                        "zone_type": "SMC_FVG",
+                    })
+
+        bullish_fvgs.sort(key=lambda z: z["distance_pips"])
+        bearish_fvgs.sort(key=lambda z: z["distance_pips"])
+        return {"bullish_fvgs": bullish_fvgs[:4], "bearish_fvgs": bearish_fvgs[:4]}
+
+    @staticmethod
+    def _detect_liquidity_and_sweeps(
+        candles: List[Dict[str, Any]],
+        current_price: float,
+        atr_14: float,
+    ) -> Dict[str, Any]:
+        """Detects Buy-Side (EQH/BSL) & Sell-Side (EQL/SSL) Liquidity Pools plus recent Liquidity Sweeps."""
+        recent = candles[-80:] if len(candles) > 80 else candles
+        n = len(recent)
+        if n < 12:
+            return {"bsl_pools": [], "ssl_pools": [], "sweep_signal": "NONE", "sweep_price": None}
+
+        tol = max(0.75, atr_14 * 0.22)
+        hi_pts: List[float] = []
+        lo_pts: List[float] = []
+        for i in range(2, n - 4):
+            h = float(recent[i]["high"])
+            l = float(recent[i]["low"])
+            if h >= float(recent[i - 1]["high"]) and h >= float(recent[i + 1]["high"]) and h > current_price:
+                hi_pts.append(round(h, 2))
+            if l <= float(recent[i - 1]["low"]) and l <= float(recent[i + 1]["low"]) and l < current_price:
+                lo_pts.append(round(l, 2))
+
+        def _find_eq_pools(pts: List[float]) -> List[float]:
+            pts_s = sorted(pts)
+            pools: List[float] = []
+            for idx, p in enumerate(pts_s):
+                cluster = [q for q in pts_s if abs(q - p) <= tol]
+                if len(cluster) >= 2:
+                    avg = round(sum(cluster) / len(cluster), 2)
+                    if not pools or all(abs(avg - ex) > tol for ex in pools):
+                        pools.append(avg)
+            return pools
+
+        bsl_pools = sorted([p for p in _find_eq_pools(hi_pts) if p > current_price])[:3]
+        ssl_pools = sorted([p for p in _find_eq_pools(lo_pts) if p < current_price], reverse=True)[:3]
+
+        # Check recent 6 bars for crisp liquidity sweep & reclaim
+        sweep_signal = "NONE"
+        sweep_price: Optional[float] = None
+        for k in range(max(6, n - 6), n):
+            lookback_bars = recent[max(0, k - 20):k]
+            if not lookback_bars:
+                continue
+            prior_lo = min(float(b["low"]) for b in lookback_bars)
+            prior_hi = max(float(b["high"]) for b in lookback_bars)
+            bo, bh, bl, bc = float(recent[k]["open"]), float(recent[k]["high"]), float(recent[k]["low"]), float(recent[k]["close"])
+            rng = max(0.01, bh - bl)
+            lo_wick = min(bo, bc) - bl
+            hi_wick = bh - max(bo, bc)
+            if bl < prior_lo - 0.25 and bc > prior_lo and lo_wick >= rng * 0.35:
+                sweep_signal = "BULLISH_SSL_SWEEP"
+                sweep_price = round(bl, 2)
+            elif bh > prior_hi + 0.25 and bc < prior_hi and hi_wick >= rng * 0.35:
+                sweep_signal = "BEARISH_BSL_SWEEP"
+                sweep_price = round(bh, 2)
+
+        return {
+            "bsl_pools": bsl_pools,
+            "ssl_pools": ssl_pools,
+            "sweep_signal": sweep_signal,
+            "sweep_price": sweep_price,
+        }
+
+    @staticmethod
+    def _detect_premium_discount_ote(
+        candles: List[Dict[str, Any]],
+        current_price: float,
+    ) -> Dict[str, Any]:
+        """Computes Dealing Range Premium/Discount percentile and Fibonacci OTE (0.618-0.786) pullback zones."""
+        recent = candles[-48:] if len(candles) > 48 else candles
+        if not recent:
+            return {"zone": "EQUILIBRIUM", "range_pct": 50.0, "bullish_ote": None, "bearish_ote": None}
+        dr_high = round(max(float(c["high"]) for c in recent), 2)
+        dr_low = round(min(float(c["low"]) for c in recent), 2)
+        span = max(0.50, dr_high - dr_low)
+        pct = round(max(0.0, min(100.0, ((current_price - dr_low) / span) * 100.0)), 1)
+        zone = "DISCOUNT" if pct <= 45.0 else ("PREMIUM" if pct >= 55.0 else "EQUILIBRIUM")
+
+        # Bullish OTE (discount pullback inside bull impulse: 0.618..0.786 down from dr_high)
+        b_high = round(dr_high - 0.618 * span, 2)
+        b_sweet = round(dr_high - 0.705 * span, 2)
+        b_low = round(dr_high - 0.786 * span, 2)
+        # Bearish OTE (premium pullback inside bear impulse: 0.618..0.786 up from dr_low)
+        s_low = round(dr_low + 0.618 * span, 2)
+        s_sweet = round(dr_low + 0.705 * span, 2)
+        s_high = round(dr_low + 0.786 * span, 2)
+
+        return {
+            "dealing_high": dr_high,
+            "dealing_low": dr_low,
+            "range_pct": pct,
+            "zone": zone,
+            "bullish_ote": {"low": b_low, "price": b_sweet, "high": b_high, "zone_type": "FIB_OTE"},
+            "bearish_ote": {"low": s_low, "price": s_sweet, "high": s_high, "zone_type": "FIB_OTE"},
+        }
+
+    @staticmethod
+    def _detect_mmxm_model(
+        candles: List[Dict[str, Any]],
+        smc: Dict[str, Any],
+        liquidity: Dict[str, Any],
+        pd_zone: Dict[str, Any],
+        obs: Dict[str, List[Dict[str, Any]]],
+        fvgs: Dict[str, List[Dict[str, Any]]],
+    ) -> Dict[str, Any]:
+        """Classifies ICT Market Maker Buy Model (MMBM) vs Market Maker Sell Model (MMSM)."""
+        smc_ev = str(smc.get("event", "CONSOLIDATION"))
+        struct_bias = str(smc.get("structure_bias", "SIDEWAYS"))
+        sweep = str(liquidity.get("sweep_signal", "NONE"))
+        pd_label = str(pd_zone.get("zone", "EQUILIBRIUM"))
+        bsl = liquidity.get("bsl_pools") or []
+        ssl = liquidity.get("ssl_pools") or []
+
+        model = "NEUTRAL"
+        phase = "CONSOLIDATION_ORIGINAL"
+        bias = "NEUTRAL"
+        draw_target = pd_zone.get("dealing_high") if struct_bias == "BULLISH" else pd_zone.get("dealing_low")
+
+        if sweep == "BULLISH_SSL_SWEEP" or (
+            smc_ev in ("BULLISH_CHOCH", "BULLISH_BOS") and (pd_label in ("DISCOUNT", "EQUILIBRIUM") or bool(obs.get("bullish_obs")))
+        ):
+            model = "MMBM"
+            bias = "BULLISH"
+            phase = "MMBM_SMR_REVERSAL" if (sweep == "BULLISH_SSL_SWEEP" or smc_ev == "BULLISH_CHOCH") else "MMBM_EXPANSION"
+            draw_target = bsl[0] if bsl else pd_zone.get("dealing_high")
+            note = f"Market Maker Buy Model ({phase}): target likuiditas atas (BSL) ${draw_target:.2f}." if draw_target else f"MMBM ({phase}) aktif."
+        elif sweep == "BEARISH_BSL_SWEEP" or (
+            smc_ev in ("BEARISH_CHOCH", "BEARISH_BOS") and (pd_label in ("PREMIUM", "EQUILIBRIUM") or bool(obs.get("bearish_obs")))
+        ):
+            model = "MMSM"
+            bias = "BEARISH"
+            phase = "MMSM_SMR_REVERSAL" if (sweep == "BEARISH_BSL_SWEEP" or smc_ev == "BEARISH_CHOCH") else "MMSM_EXPANSION"
+            draw_target = ssl[0] if ssl else pd_zone.get("dealing_low")
+            note = f"Market Maker Sell Model ({phase}): target likuiditas bawah (SSL) ${draw_target:.2f}." if draw_target else f"MMSM ({phase}) aktif."
+        elif struct_bias == "BULLISH" and len(obs.get("bullish_obs") or []) + len(fvgs.get("bullish_fvgs") or []) > 0:
+            model, phase, bias = "MMBM", "MMBM_REACCUMULATION", "BULLISH"
+            draw_target = bsl[0] if bsl else pd_zone.get("dealing_high")
+            note = f"MMBM Re-Accumulation aktif menuju BSL ${draw_target:.2f}." if draw_target else "MMBM Re-Accumulation aktif."
+        elif struct_bias == "BEARISH" and len(obs.get("bearish_obs") or []) + len(fvgs.get("bearish_fvgs") or []) > 0:
+            model, phase, bias = "MMSM", "MMSM_REDISTRIBUTION", "BEARISH"
+            draw_target = ssl[0] if ssl else pd_zone.get("dealing_low")
+            note = f"MMSM Re-Distribution aktif menuju SSL ${draw_target:.2f}." if draw_target else "MMSM Re-Distribution aktif."
+        else:
+            note = "Fase akumulasi/konsolidasi original MMXM — menunggu Smart Money Reversal / sweep likuiditas."
+
+        return {
+            "model": model,
+            "phase": phase,
+            "bias": bias,
+            "draw_on_liquidity": draw_target,
+            "note": note,
+        }
+
+    @staticmethod
+    def _calculate_macd_vwap_divergence(
+        candles: List[Dict[str, Any]],
+        closes: List[float],
+        latest_price: float,
+    ) -> Dict[str, Any]:
+        """Computes MACD(12,26,9), Session VWAP, RSI(14) Regular Divergence & Psychological Round SNR."""
+        # Psychological XAU $25/$50 round levels around live spot
+        step = 25.0
+        base_r = (latest_price // step) * step
+        psych_sup = round(base_r if base_r < latest_price - 1.0 else base_r - step, 2)
+        psych_res = round(base_r + step if (base_r + step) > latest_price + 1.0 else base_r + 2 * step, 2)
+
+        # Session VWAP across latest 24 bars
+        vwap_bars = candles[-24:] if len(candles) >= 24 else candles
+        pv_sum = 0.0
+        v_sum = 0.0
+        for b in vwap_bars:
+            tp = (float(b["high"]) + float(b["low"]) + float(b["close"])) / 3.0
+            vol = max(1.0, float(b.get("volume") or 1.0))
+            pv_sum += tp * vol
+            v_sum += vol
+        vwap = round(pv_sum / v_sum, 2) if v_sum > 0 else latest_price
+        price_vs_vwap = "ABOVE" if latest_price > vwap + 0.30 else ("BELOW" if latest_price < vwap - 0.30 else "AT")
+
+        # MACD (12, 26, 9)
+        macd_val, sig_val, hist_val, macd_bias = 0.0, 0.0, 0.0, "NEUTRAL"
+        if len(closes) >= 28:
+            def _ema_series(vals: List[float], span: int) -> List[float]:
+                k = 2.0 / (span + 1.0)
+                cur = sum(vals[:span]) / span
+                out = [cur] * span
+                for v in vals[span:]:
+                    cur = (v * k) + (cur * (1.0 - k))
+                    out.append(cur)
+                return out
+
+            e12 = _ema_series(closes, 12)
+            e26 = _ema_series(closes, 26)
+            macd_line = [e12[i] - e26[i] for i in range(len(closes))]
+            sig_line = _ema_series(macd_line[25:], 9)
+            macd_val = round(macd_line[-1], 2)
+            sig_val = round(sig_line[-1], 2)
+            hist_val = round(macd_val - sig_val, 2)
+            if macd_val > sig_val and hist_val > 0:
+                macd_bias = "BULLISH"
+            elif macd_val < sig_val and hist_val < 0:
+                macd_bias = "BEARISH"
+
+        # RSI(14) Regular Divergence over last 35 bars
+        rsi_div = "NONE"
+        if len(candles) >= 35 and len(closes) >= 35:
+            rsi_series: List[Tuple[int, float, float, float]] = []
+            start_idx = max(15, len(closes) - 35)
+            for idx in range(start_idx, len(closes)):
+                r_val, _ = TechnicalCalculator._calculate_rsi(closes[:idx + 1], period=14)
+                if r_val is not None:
+                    rsi_series.append((idx, float(candles[idx]["low"]), float(candles[idx]["high"]), r_val))
+            if len(rsi_series) >= 12:
+                half = len(rsi_series) // 2
+                first_half, second_half = rsi_series[:half], rsi_series[half:]
+                p_low1 = min(first_half, key=lambda x: x[1])
+                p_low2 = min(second_half, key=lambda x: x[1])
+                p_high1 = max(first_half, key=lambda x: x[2])
+                p_high2 = max(second_half, key=lambda x: x[2])
+                if p_low2[1] < p_low1[1] - 0.60 and p_low2[3] > p_low1[3] + 2.5 and p_low2[3] <= 44.0:
+                    rsi_div = "BULLISH_DIVERGENCE"
+                elif p_high2[2] > p_high1[2] + 0.60 and p_high2[3] < p_high1[3] - 2.5 and p_high2[3] >= 56.0:
+                    rsi_div = "BEARISH_DIVERGENCE"
+
+        return {
+            "macd": macd_val,
+            "macd_signal": sig_val,
+            "macd_hist": hist_val,
+            "macd_bias": macd_bias,
+            "vwap": vwap,
+            "price_vs_vwap": price_vs_vwap,
+            "rsi_divergence": rsi_div,
+            "psych_support": psych_sup,
+            "psych_resistance": psych_res,
+        }
 
     @staticmethod
     def analyze_mtf_confluence(
@@ -583,16 +1067,17 @@ class TechnicalCalculator:
             nearest_sup = round(max(sups), 2) if sups else round(curr_price - 5.0, 2)
             nearest_res = round(min(ress), 2) if ress else round(curr_price + 5.0, 2)
 
-            # Ingest authentic touch/rejection-proven structural zones first
+            # 1. Ingest authentic touch/rejection-proven SNR & Flip (SBR/RBS) zones (penalize exhausted EQH/EQL)
             for z in td.get("structural_demand_zones") or []:
                 zp = round(float(z["price"]), 2)
                 if zp < curr_price - 0.80:
+                    z_mult = 0.60 if z.get("is_exhausted") else 1.25
                     all_sups.append((
                         zp,
                         round(float(z.get("low", zp - 0.6)), 2),
                         round(float(z.get("high", zp + 0.6)), 2),
                         label,
-                        weight * 1.25,
+                        weight * z_mult,
                         int(z.get("touches", 1)),
                         int(z.get("rejections", 1)),
                         str(z.get("zone_type", "DEMAND")),
@@ -600,24 +1085,95 @@ class TechnicalCalculator:
             for z in td.get("structural_supply_zones") or []:
                 zp = round(float(z["price"]), 2)
                 if zp > curr_price + 0.80:
+                    z_mult = 0.60 if z.get("is_exhausted") else 1.25
                     all_res.append((
                         zp,
                         round(float(z.get("low", zp - 0.6)), 2),
                         round(float(z.get("high", zp + 0.6)), 2),
                         label,
-                        weight * 1.25,
+                        weight * z_mult,
                         int(z.get("touches", 1)),
                         int(z.get("rejections", 1)),
                         str(z.get("zone_type", "SUPPLY")),
                     ))
 
-            # Also include classic S/R pivots & swings as supporting confluence votes
+            # 2. Ingest SMC Unmitigated Order Blocks (weight x1.65)
+            obs = td.get("order_blocks") or {}
+            for z in obs.get("bullish_obs") or []:
+                zp = round(float(z["price"]), 2)
+                if zp < curr_price - 0.60:
+                    all_sups.append((
+                        zp,
+                        round(float(z.get("low", zp - 0.6)), 2),
+                        round(float(z.get("high", zp + 0.6)), 2),
+                        label,
+                        weight * 1.65,
+                        2,
+                        2,
+                        "SMC_OB",
+                    ))
+            for z in obs.get("bearish_obs") or []:
+                zp = round(float(z["price"]), 2)
+                if zp > curr_price + 0.60:
+                    all_res.append((
+                        zp,
+                        round(float(z.get("low", zp - 0.6)), 2),
+                        round(float(z.get("high", zp + 0.6)), 2),
+                        label,
+                        weight * 1.65,
+                        2,
+                        2,
+                        "SMC_OB",
+                    ))
+
+            # 3. Ingest SMC Unfilled Fair Value Gaps (weight x1.45)
+            fvgs = td.get("fair_value_gaps") or {}
+            for z in fvgs.get("bullish_fvgs") or []:
+                zp = round(float(z["price"]), 2)
+                if zp < curr_price - 0.60:
+                    all_sups.append((
+                        zp,
+                        round(float(z.get("low", zp - 0.5)), 2),
+                        round(float(z.get("high", zp + 0.5)), 2),
+                        label,
+                        weight * 1.45,
+                        1,
+                        1,
+                        "SMC_FVG",
+                    ))
+            for z in fvgs.get("bearish_fvgs") or []:
+                zp = round(float(z["price"]), 2)
+                if zp > curr_price + 0.60:
+                    all_res.append((
+                        zp,
+                        round(float(z.get("low", zp - 0.5)), 2),
+                        round(float(z.get("high", zp + 0.5)), 2),
+                        label,
+                        weight * 1.45,
+                        1,
+                        1,
+                        "SMC_FVG",
+                    ))
+
+            # 4. Ingest Fibonacci OTE (0.618-0.786) for M15/H1/H4 anchors (weight x1.35)
+            if key in ("15m", "1h", "4h"):
+                pd_o = td.get("premium_discount_ote") or {}
+                b_ote = pd_o.get("bullish_ote")
+                s_ote = pd_o.get("bearish_ote")
+                if isinstance(b_ote, dict) and float(b_ote.get("price", 0)) < curr_price - 0.80:
+                    zp = round(float(b_ote["price"]), 2)
+                    all_sups.append((zp, round(zp - 0.60, 2), round(zp + 0.60, 2), label, weight * 1.35, 1, 1, "FIB_OTE"))
+                if isinstance(s_ote, dict) and float(s_ote.get("price", 0)) > curr_price + 0.80:
+                    zp = round(float(s_ote["price"]), 2)
+                    all_res.append((zp, round(zp - 0.60, 2), round(zp + 0.60, 2), label, weight * 1.35, 1, 1, "FIB_OTE"))
+
+            # 5. Also include classic S/R pivots & swings as supporting confluence votes
             for s in set(sups[:2] + sw_lows[:2]):
                 sf = round(s, 2)
-                all_sups.append((sf, round(sf - 0.55, 2), round(sf + 0.55, 2), label, weight * 0.75, 1, 0, "DEMAND"))
+                all_sups.append((sf, round(sf - 0.55, 2), round(sf + 0.55, 2), label, weight * 0.70, 1, 0, "DEMAND"))
             for r in set(ress[:2] + sw_highs[:2]):
                 rf = round(r, 2)
-                all_res.append((rf, round(rf - 0.55, 2), round(rf + 0.55, 2), label, weight * 0.75, 1, 0, "SUPPLY"))
+                all_res.append((rf, round(rf - 0.55, 2), round(rf + 0.55, 2), label, weight * 0.70, 1, 0, "SUPPLY"))
 
             overview.append({
                 "tf": label,
@@ -629,7 +1185,15 @@ class TechnicalCalculator:
                 "pa": str(td.get("price_action", "CONSOLIDATION")),
             })
 
-        # Cluster overlapping levels across timeframes (within $3.50 band) and score Key Zone quality
+        # Gather H1/M15 EQH/EQL pools to penalize exhausted liquidity traps lacking OB/FVG/Flip backing
+        liq_pools_trap = (
+            ((mtf_map.get("15m") or {}).get("liquidity") or {}).get("bsl_pools", [])
+            + ((mtf_map.get("15m") or {}).get("liquidity") or {}).get("ssl_pools", [])
+            + ((mtf_map.get("1h") or {}).get("liquidity") or {}).get("bsl_pools", [])
+            + ((mtf_map.get("1h") or {}).get("liquidity") or {}).get("ssl_pools", [])
+        )
+
+        # Cluster overlapping levels across timeframes & methodologies (within $3.50 band)
         def build_key_zone_clusters(
             points: List[Tuple[float, float, float, str, float, int, int, str]],
             sort_desc: bool,
@@ -657,18 +1221,33 @@ class TechnicalCalculator:
                 w_avg = round(sum(x[0] * x[4] for x in cl) / w_sum, 2) if w_sum > 0 else round(cl[0][0], 2)
                 raw_low = round(min(x[1] for x in cl), 2)
                 raw_high = round(max(x[2] for x in cl), 2)
-                # Keep crisp sniper zone envelope ($1.20–$2.20 width) centered on weighted midpoint
-                half_w = max(0.60, min(1.05, (raw_high - raw_low) / 2.0))
+                # Keep crisp sniper zone envelope ($1.10–$1.50 width) aligned with strict 30-50p SL
+                half_w = max(0.55, min(0.75, (raw_high - raw_low) / 2.0))
                 z_low = round(w_avg - half_w, 2)
                 z_high = round(w_avg + half_w, 2)
 
-                # Aggregate unique touch/rejection proof (cap per-TF inflation cleanly)
+                raw_types = {x[7] for x in cl}
+                has_ob = "SMC_OB" in raw_types
+                has_fvg = "SMC_FVG" in raw_types
+                has_ote = "FIB_OTE" in raw_types
+                has_flip = any("FLIP" in t for t in raw_types)
+
+                methods_tags: List[str] = []
+                if has_ob:
+                    methods_tags.append("SMC OB")
+                if has_fvg:
+                    methods_tags.append("FVG")
+                if has_ote:
+                    methods_tags.append("OTE 0.705")
+                if has_flip:
+                    methods_tags.append("Flip SBR" if is_supply else "Flip RBS")
+                if any(t in ("DEMAND", "SUPPLY") for t in raw_types) or not methods_tags:
+                    methods_tags.append("SNR" if not has_flip else "S/R")
+                methods_cnt = len(methods_tags)
+
                 total_touches = min(15, max(len(tfs_unique), sum(x[5] for x in cl) // max(1, len(cl) // len(tfs_unique))))
                 total_rejections = min(12, sum(x[6] for x in cl))
-                has_flip = any("FLIP" in x[7] for x in cl)
-                zone_kind = ("Flip SBR (Eks Support)" if has_flip else "Supply/Resistance") if is_supply else (
-                    "Flip RBS (Eks Resistance)" if has_flip else "Demand/Support"
-                )
+                zone_kind = " + ".join(methods_tags)
 
                 dist_pips = round(abs(w_avg - curr_price) * 10.0, 1)
 
@@ -676,32 +1255,38 @@ class TechnicalCalculator:
                 if dist_pips < 45.0:
                     dist_mult = 0.38
                 elif dist_pips <= 280.0:
-                    dist_mult = 1.30  # Prime Key Zone Intraday/Sniper sweet spot (45 - 280 pips)
+                    dist_mult = 1.32
                 elif dist_pips <= 450.0:
-                    dist_mult = 1.05  # Major Swing Key Zone (280 - 450 pips, e.g. M15/H1 major Supply)
+                    dist_mult = 1.05
                 else:
                     dist_mult = 0.45
 
+                # Penalize bare exhausted EQH/EQL liquidity shelves unless backed by SMC OB/FVG/OTE
+                near_eq_pool = any(abs(w_avg - float(eq)) <= 1.20 for eq in liq_pools_trap)
+                liq_trap_mult = 0.55 if (near_eq_pool and not (has_ob or has_fvg or has_ote)) else 1.0
+                if total_touches >= 9 and not (has_ob or has_fvg or has_flip):
+                    liq_trap_mult *= 0.65
+
+                smc_bonus = (2.8 if has_ob else 0.0) + (2.0 if has_fvg else 0.0) + (1.8 if has_ote else 0.0) + (1.6 if has_flip else 0.0)
                 tf_cnt = len(tfs_unique)
-                # Non-M1 higher-TF count for genuine structural conviction
                 htf_itf_cnt = sum(1 for t in tfs_unique if t != "M1")
-                rank_score = (w_sum + total_rejections * 0.9 + total_touches * 0.4 + (1.8 if has_flip else 0.0)) * dist_mult
+                rank_score = (w_sum + smc_bonus + min(total_rejections, 5) * 0.8 + (methods_cnt * 1.2)) * dist_mult * liq_trap_mult
 
                 # Intuitive 0..100 technical zone quality score
                 q_score = int(round(min(96, max(58,
-                    54
-                    + htf_itf_cnt * 7.5
-                    + min(total_rejections, 5) * 3.0
-                    + min(total_touches, 6) * 1.5
+                    50
+                    + htf_itf_cnt * 6.5
+                    + (8 if has_ob else 0)
+                    + (6 if has_fvg else 0)
+                    + (5 if has_ote else 0)
                     + (5 if has_flip else 0)
+                    + min(total_rejections, 4) * 2.5
                     + (4 if 45.0 <= dist_pips <= 380.0 else (-8 if dist_pips < 45.0 else -4))
+                    - (8 if liq_trap_mult < 1.0 else 0)
                 ))))
 
-                tfs_str = "+".join(tfs_unique)
-                if total_rejections >= 2:
-                    proof_text = f"Diuji {total_touches}× ({total_rejections}× penolakan kuat) • {zone_kind} {tfs_str}"
-                else:
-                    proof_text = f"Diuji {total_touches}× reaksi struktur • {zone_kind} {tfs_str}"
+                tfs_str = "+".join(tfs_unique[:4])
+                proof_text = f"{zone_kind} ({tfs_str}) • {min(total_touches, 8)}× reaksi struktur"
 
                 formatted.append({
                     "price": w_avg,
@@ -713,6 +1298,11 @@ class TechnicalCalculator:
                     "touches": total_touches,
                     "rejections": total_rejections,
                     "is_flip": has_flip,
+                    "has_smc_ob": has_ob,
+                    "has_fvg": has_fvg,
+                    "has_ote": has_ote,
+                    "methods": methods_tags,
+                    "methods_count": methods_cnt,
                     "zone_kind": zone_kind,
                     "distance_pips": dist_pips,
                     "quality_score": q_score,
@@ -728,7 +1318,6 @@ class TechnicalCalculator:
                 ),
                 reverse=True,
             )
-            # Clean internal rank key before returning
             cleaned: List[Dict[str, Any]] = []
             for item in formatted[:5]:
                 item.pop("_rank", None)
@@ -749,6 +1338,115 @@ class TechnicalCalculator:
 
         mtf_score = round(weighted_dir / total_weight, 3) if total_weight > 0 else 0.0
 
+        # Build 6-Pillar Multi-Methodology Confluence Matrix (SNR + SMC + OB/FVG + MMXM + OTE + Momentum)
+        m15_td = mtf_map.get("15m") or {}
+        h1_td = mtf_map.get("1h") or m15_td
+        m15_smc = m15_td.get("smc_structure") or {}
+        h1_smc = h1_td.get("smc_structure") or {}
+        m15_obs = m15_td.get("order_blocks") or {}
+        h1_obs = h1_td.get("order_blocks") or {}
+        m15_fvg = m15_td.get("fair_value_gaps") or {}
+        h1_fvg = h1_td.get("fair_value_gaps") or {}
+        m15_liq = m15_td.get("liquidity") or {}
+        h1_pd = h1_td.get("premium_discount_ote") or m15_td.get("premium_discount_ote") or {}
+        m15_mmxm = m15_td.get("mmxm") or {}
+        h1_mmxm = h1_td.get("mmxm") or {}
+        m15_mom = m15_td.get("macd_vwap_div") or {}
+        h1_mom = h1_td.get("macd_vwap_div") or {}
+
+        # Pillar 1: SNR & Flip
+        sup_q = max((c.get("quality_score", 0) for c in conf_supports), default=0)
+        res_q = max((c.get("quality_score", 0) for c in conf_resistances), default=0)
+        if sup_q >= res_q + 5 and (bull_cnt >= bear_cnt):
+            p1_bias = "BULLISH"
+        elif res_q >= sup_q + 5 and (bear_cnt >= bull_cnt):
+            p1_bias = "BEARISH"
+        elif conf_supports and any(c.get("is_flip") for c in conf_supports[:2]) and bull_cnt >= bear_cnt:
+            p1_bias = "BULLISH"
+        elif conf_resistances and any(c.get("is_flip") for c in conf_resistances[:2]) and bear_cnt >= bull_cnt:
+            p1_bias = "BEARISH"
+        else:
+            p1_bias = "NEUTRAL"
+
+        # Pillar 2: SMC Structure (BOS / CHoCH)
+        smc_ev_15 = str(m15_smc.get("event", "CONSOLIDATION"))
+        smc_ev_h1 = str(h1_smc.get("event", "CONSOLIDATION"))
+        smc_sc = (1 if "BULLISH" in smc_ev_h1 else (-1 if "BEARISH" in smc_ev_h1 else 0)) + (
+            1 if "BULLISH" in smc_ev_15 else (-1 if "BEARISH" in smc_ev_15 else 0)
+        )
+        p2_bias = "BULLISH" if smc_sc >= 1 else ("BEARISH" if smc_sc <= -1 else "NEUTRAL")
+
+        # Pillar 3: SMC PD Array (Unmitigated OB + Unfilled FVG)
+        bull_pd_cnt = len(m15_obs.get("bullish_obs") or []) + len(h1_obs.get("bullish_obs") or []) + len(m15_fvg.get("bullish_fvgs") or []) + len(h1_fvg.get("bullish_fvgs") or [])
+        bear_pd_cnt = len(m15_obs.get("bearish_obs") or []) + len(h1_obs.get("bearish_obs") or []) + len(m15_fvg.get("bearish_fvgs") or []) + len(h1_fvg.get("bearish_fvgs") or [])
+        p3_bias = "BULLISH" if bull_pd_cnt > bear_pd_cnt else ("BEARISH" if bear_pd_cnt > bull_pd_cnt else "NEUTRAL")
+
+        # Pillar 4: MMXM & Liquidity Sweep
+        mmxm_model_eff = str(h1_mmxm.get("model") if h1_mmxm.get("model", "NEUTRAL") != "NEUTRAL" else m15_mmxm.get("model", "NEUTRAL"))
+        sweep_eff = str(m15_liq.get("sweep_signal", "NONE"))
+        if sweep_eff == "BULLISH_SSL_SWEEP" or mmxm_model_eff == "MMBM":
+            p4_bias = "BULLISH"
+        elif sweep_eff == "BEARISH_BSL_SWEEP" or mmxm_model_eff == "MMSM":
+            p4_bias = "BEARISH"
+        else:
+            p4_bias = "NEUTRAL"
+
+        # Pillar 5: Premium/Discount & Fib OTE (0.618-0.786)
+        pd_zone_lbl = str(h1_pd.get("zone", "EQUILIBRIUM"))
+        pd_pct = float(h1_pd.get("range_pct", 50.0) or 50.0)
+        p5_bias = "BULLISH" if pd_pct <= 45.0 else ("BEARISH" if pd_pct >= 55.0 else "NEUTRAL")
+
+        # Pillar 6: Momentum (MTF EMA + MACD + VWAP + RSI Div)
+        mom_sc = 0
+        for mm in (m15_mom, h1_mom):
+            if mm.get("macd_bias") == "BULLISH":
+                mom_sc += 1
+            elif mm.get("macd_bias") == "BEARISH":
+                mom_sc -= 1
+            if mm.get("price_vs_vwap") == "ABOVE":
+                mom_sc += 1
+            elif mm.get("price_vs_vwap") == "BELOW":
+                mom_sc -= 1
+            if mm.get("rsi_divergence") == "BULLISH_DIVERGENCE":
+                mom_sc += 2
+            elif mm.get("rsi_divergence") == "BEARISH_DIVERGENCE":
+                mom_sc -= 2
+        p6_bias = "BULLISH" if mom_sc >= 2 else ("BEARISH" if mom_sc <= -2 else "NEUTRAL")
+
+        pillars = [
+            {"name": "SNR & Flip", "bias": p1_bias, "detail": f"Best Demand Q={sup_q} vs Supply Q={res_q}"},
+            {"name": "SMC BOS/CHoCH", "bias": p2_bias, "detail": f"H1 {smc_ev_h1} • M15 {smc_ev_15}"},
+            {"name": "OB & FVG Array", "bias": p3_bias, "detail": f"Bullish Arrays={bull_pd_cnt} vs Bearish={bear_pd_cnt}"},
+            {"name": "MMXM & Sweep", "bias": p4_bias, "detail": f"Model={mmxm_model_eff} • Sweep={sweep_eff}"},
+            {"name": "Prem/Disc OTE", "bias": p5_bias, "detail": f"{pd_zone_lbl} ({pd_pct:.0f}% Dealing Range)"},
+            {"name": "MACD+VWAP+Div", "bias": p6_bias, "detail": f"M15 MACD={m15_mom.get('macd_bias','-')}, VWAP={m15_mom.get('price_vs_vwap','-')}"},
+        ]
+        bull_p = sum(1 for p in pillars if p["bias"] == "BULLISH")
+        bear_p = sum(1 for p in pillars if p["bias"] == "BEARISH")
+        dominant_p = "BULLISH" if bull_p > bear_p else ("BEARISH" if bear_p > bull_p else "NEUTRAL")
+        dom_cnt = max(bull_p, bear_p)
+        grade = "A+" if dom_cnt >= 5 else ("A" if dom_cnt >= 4 else ("B" if dom_cnt >= 3 else "WAIT"))
+        method_score = round((bull_p - bear_p) / 6.0, 3)
+
+        methodology_confluence = {
+            "bullish_pillars": bull_p,
+            "bearish_pillars": bear_p,
+            "dominant_direction": dominant_p,
+            "confluence_grade": grade,
+            "methodology_score": method_score,
+            "mmxm_model": mmxm_model_eff,
+            "mmxm_note": str(h1_mmxm.get("note") or m15_mmxm.get("note") or ""),
+            "smc_h1": smc_ev_h1,
+            "smc_m15": smc_ev_15,
+            "sweep_signal": sweep_eff,
+            "range_zone": pd_zone_lbl,
+            "range_pct": pd_pct,
+            "macd_bias": str(m15_mom.get("macd_bias", "NEUTRAL")),
+            "vwap_pos": str(m15_mom.get("price_vs_vwap", "AT")),
+            "rsi_divergence": str(m15_mom.get("rsi_divergence", "NONE")),
+            "pillars": pillars,
+        }
+
         if bull_cnt >= 5:
             alignment_label = f"{bull_cnt}/7 BULLISH • Selaras Kuat"
         elif bear_cnt >= 5:
@@ -763,19 +1461,19 @@ class TechnicalCalculator:
             alignment_label = f"MIXED ({bull_cnt}B / {bear_cnt}S / {side_cnt}R)"
 
         top_sup_str = (
-            f"${conf_supports[0]['price']:.2f} ({'+'.join(conf_supports[0]['timeframes'])})"
+            f"${conf_supports[0]['price']:.2f} ({conf_supports[0]['zone_kind']})"
             if conf_supports
             else "-"
         )
         top_res_str = (
-            f"${conf_resistances[0]['price']:.2f} ({'+'.join(conf_resistances[0]['timeframes'])})"
+            f"${conf_resistances[0]['price']:.2f} ({conf_resistances[0]['zone_kind']})"
             if conf_resistances
             else "-"
         )
 
         confluence_note = (
-            f"Top-Down {alignment_label} (HTF {htf_bias} | ITF {itf_bias} | LTF {ltf_bias}). "
-            f"Key Zone terkuat: Demand {top_sup_str} & Supply {top_res_str}."
+            f"Multi-Teknikal [{grade} • {dominant_p} {dom_cnt}/6 Pilar | MMXM {mmxm_model_eff} | SMC {smc_ev_15} | {pd_zone_lbl} {pd_pct:.0f}%]. "
+            f"Top-Down {alignment_label}. Key Zone: Demand {top_sup_str} & Supply {top_res_str}."
         )
 
         return {
@@ -790,5 +1488,6 @@ class TechnicalCalculator:
             "alignment_label": alignment_label,
             "confluence_supports": conf_supports,
             "confluence_resistances": conf_resistances,
+            "methodology_confluence": methodology_confluence,
             "confluence_note": confluence_note,
         }

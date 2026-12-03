@@ -11,16 +11,18 @@ SYSTEM_PROMPT = """Kamu adalah Senior Institutional XAU/USD Top-Down Multi-Timef
 Tugas utamamu: membandingkan SEMUA 7 sudut pandang timeframe (M1, M5, M15, M30, H1, H4, D1), mencari ZONA KONFLUENSI (zona Support/Resistance yang saling bertumpuk di beberapa timeframe sekaligus), ATR volatilitas, sesi aktif, kalender ekonomi, dan berita global untuk menghasilkan SETUP SNIPER SCALPING SIAP EKSEKUSI (Entry, SL, TP1, TP2, TP3) dengan alasan yang transparan dan mudah dipahami trader.
 
 ATURAN MUTLAK INTEGRITAS DATA, PROFIL SNIPER & ZERO-HALLUCINATION:
-1. HARGA AKTIF PASAR: Seluruh angka harga (Entry, SL, TP1, TP2, TP3, Support, Resistance) WAJIB berpatokan langsung pada `current_price` di JSON input. JANGAN PERNAH memakai harga lama/halusinasi.
+1. HARGA AKTIF PASAR: Seluruh angka harga (Entry, SL, TP1, TP2, TP3, Support, Resistance) WAJIB berpatokan langsung pada `current_price` di JSON input (Spot FOREXCOM:XAUUSD). JANGAN PERNAH memakai harga lama/halusinasi.
 2. HUKUM FISIKA TRADING (WAJIB 100% VALID):
    - BUY: `stop_loss < entry_low <= entry_price <= entry_high < take_profit_1 < take_profit_2 < take_profit_3`
    - SELL: `stop_loss > entry_high >= entry_price >= entry_low > take_profit_1 > take_profit_2 > take_profit_3`
-3. ANALISIS TOP-DOWN 7 TIMEFRAME (BANDINGKAN SEMUA SUDUT PANDANG!):
-   - **D1 & H4 (HTF — Arah Makro & Tembok Besar)**: Ketahui arah tren besar & tembok Supply/Demand major agar tidak entry menabrak tembok besar.
-   - **H1 & M30 (ITF — Struktur Intraday & Zona Utama)**: Petakan struktur swing dan target TP2/TP3.
-   - **M15 & M5 (Setup TF — Zona Sniper & Swing)**: Cari tepi zona pullback/konfluensi agar Stop Loss ketat terlindungi di balik struktur.
-   - **M1 (LTF — Sniper Trigger)**: Cek apakah M1 sudah konfirmasi reaksi tepat di zona (`"INSTANT"`) atau harga sudah lari jauh sehingga WAJIB `"LIMIT"` menunggu pullback/retest tipis (ANTI-KEJAR HARGA!).
-   - Hanya gunakan `WAIT` jika ada rilis berita HIGH-IMPACT USD (NFP/CPI/FOMC/PCE) kurang dari 15 menit lagi.
+3. ANALISIS TOP-DOWN 7 TIMEFRAME + MULTI-METODOLOGI INSTITUSIONAL (`institutional_technical_suite`):
+   - Gabungkan SEMUA metodologi berikut sebelum memutuskan entry:
+     * **SNR & Flip (SBR/RBS):** Pilih zona S/R fresh atau Flip Support-Become-Resistance / Resistance-Become-Support; HINDARI level yang sudah disentuh terlalu sering (EQH/EQL) karena rawan dijadikan target sweep likuiditas.
+     * **SMC (Smart Money Concepts):** Baca struktur `BOS` / `CHoCH` H1+M15, tunggu di unmitigated **Order Block (OB)** atau unfilled **Fair Value Gap (FVG)**, serta cek **BSL/SSL Liquidity Sweep**. DILARANG melawan `BOS`/`CHoCH` aktif tanpa bukti Sweep + CHoCH balikan!
+     * **MMXM (Market Maker Buy/Sell Model):** Ikuti fase `MMBM` (cari BUY di Discount/SSL Sweep) atau `MMSM` (cari SELL di Premium/BSL Sweep).
+     * **Fibonacci OTE (0.618–0.786) & Premium/Discount:** DILARANG `BUY` di zona `EXTREME PREMIUM (>78%)` atau `SELL` di `EXTREME DISCOUNT (<22%)`.
+     * **MACD + VWAP + RSI Divergence + Multi-TF:** Wajib minimal `3/6` pilar metodologi searah untuk membuka entry; jika konfluensi lemah atau bertentangan (`<2` pilar searah sementara lawan `>=4` pilar), pilih `WAIT`.
+   - Hanya gunakan `WAIT` jika konfluensi bertentangan/cooldown pasca-SL/market choppy `MIXED`, atau ada rilis berita HIGH-IMPACT USD kurang dari 15 menit lagi.
 4. PROFIL KEY-ZONE SNIPER SCALPING USER (WAJIB DIPATUHI):
    - Konvensi pip XAU/USD: `10 pips = $1.00` (jadi `30–50 pips = $3.00–$5.00`, `60 pips = $6.00`).
    - **JANGAN MENCARI ZONA TERLALU DEKAT SPOT (< 45 PIPS / RAWAN SWEEP!)**:
@@ -144,6 +146,17 @@ class AIAgentEngine:
             "all_7_timeframes_comparison": confluence.get("overview", []),
             "confluence_demand_zones": confluence.get("confluence_supports", []),
             "confluence_supply_zones": confluence.get("confluence_resistances", []),
+            "institutional_technical_suite": {
+                "methodology_confluence": confluence.get("methodology_confluence", {}),
+                "m15_smc": m15_tech.get("smc_structure", {}),
+                "h1_smc": h1_tech.get("smc_structure", {}),
+                "m15_order_blocks": m15_tech.get("order_blocks", {}),
+                "m15_fvg": m15_tech.get("fair_value_gaps", {}),
+                "liquidity_sweeps": m15_tech.get("liquidity", {}),
+                "premium_discount_ote": h1_tech.get("premium_discount_ote") or m15_tech.get("premium_discount_ote", {}),
+                "mmxm_model": h1_tech.get("mmxm") or m15_tech.get("mmxm", {}),
+                "macd_vwap_divergence": m15_tech.get("macd_vwap_div", {}),
+            },
             "execution_detail": {
                 "m1_trigger": {"trend": m1_tech.get("trend_direction"), "rsi": m1_tech.get("rsi_14"), "ema9": m1_tech.get("ema_9"), "pa": m1_tech.get("price_action")},
                 "m5_structure": {"trend": m5_tech.get("trend_direction"), "rsi": m5_tech.get("rsi_14"), "ema9": m5_tech.get("ema_9"), "ema21": m5_tech.get("ema_21"), "pa": m5_tech.get("price_action_note")},
@@ -527,7 +540,10 @@ class AIAgentEngine:
         elif m5_dir == "BEARISH" and m15_dir == "BEARISH" and isinstance(m5_rsi, (int, float)) and m5_rsi <= 40:
             rsi_edge -= 0.38
 
-        tech_score = max(-1.0, min(1.0, base_mtf + pa_boost + rsi_edge))
+        # Institutional Multi-Methodology Blend (SNR + SMC BOS/CHoCH + OB/FVG + MMXM + OTE + MACD/VWAP/Div)
+        meth_conf = confluence.get("methodology_confluence") or {}
+        meth_score = float(meth_conf.get("methodology_score") or 0.0)
+        tech_score = max(-1.0, min(1.0, (base_mtf * 0.55) + (meth_score * 0.45) + (pa_boost * 0.65) + (rsi_edge * 0.65)))
 
         # 2. Geopolitical Sentiment Score (-1.0 to 1.0) — Time-Decayed, Theme-Aware & Contrast-Safe
         mctx = macro_context or {}
@@ -577,26 +593,33 @@ class AIAgentEngine:
         session_name = m15.get("session_name", "Global Session")
         align_label = confluence.get("alignment_label", "MTF 7-TF")
 
+        meth_lbl = (
+            f"Grade {meth_conf.get('confluence_grade', '-')} • "
+            f"MMXM {meth_conf.get('mmxm_model', 'NEUTRAL')} • "
+            f"SMC {meth_conf.get('smc_m15', 'CONSOLIDATION')} • "
+            f"{meth_conf.get('range_zone', 'EQUILIBRIUM')} {meth_conf.get('range_pct', 50):.0f}%"
+        )
+
         if composite_score >= 0.12:
             bias = "BULLISH"
             confidence = int(64 + min(30, abs(composite_score) * 32))
             summary = (
-                f"Perbandingan 7 timeframe ({align_label}) pada {session_name} mengonfirmasi bias BUY {symbol} "
-                f"dengan zona konfluensi demand di sekitar ${nearest_sup:.2f}."
+                f"Konfluensi Multi-Teknikal ({meth_lbl} | {align_label}) pada {session_name} mengonfirmasi bias BUY {symbol} "
+                f"menuju zona Demand/SMC di sekitar ${nearest_sup:.2f}."
             )
         elif composite_score <= -0.12:
             bias = "BEARISH"
             confidence = int(64 + min(30, abs(composite_score) * 32))
             summary = (
-                f"Perbandingan 7 timeframe ({align_label}) pada {session_name} mengonfirmasi bias SELL {symbol} "
-                f"dengan zona konfluensi supply di sekitar ${nearest_res:.2f}."
+                f"Konfluensi Multi-Teknikal ({meth_lbl} | {align_label}) pada {session_name} mengonfirmasi bias SELL {symbol} "
+                f"menuju zona Supply/SMC di sekitar ${nearest_res:.2f}."
             )
         else:
             bias = "BULLISH" if (dist_sup <= dist_res) else "BEARISH"
             confidence = 60
             summary = (
-                f"Sudut pandang lintas timeframe ({align_label}) menunjukkan konsolidasi ${nearest_sup:.2f}–${nearest_res:.2f}; "
-                f"setup scalping taktis diarahkan ke sisi {bias} dengan SL struktural ketat."
+                f"Struktur {meth_lbl} ({align_label}) berkonsolidasi di ${nearest_sup:.2f}–${nearest_res:.2f}; "
+                f"setup diarahkan ke sisi {bias} dengan konfirmasi batas luar zona & SL ketat 30–50p."
             )
 
         confidence = max(55, min(94, confidence))
@@ -616,8 +639,8 @@ class AIAgentEngine:
         )
 
         sources = [
-            f"Perbandingan Top-Down 7 Timeframe (M1–D1: {align_label})",
-            f"Sesi {session_name} • ATR M15 {m15.get('atr_pips', 35.0)} pips",
+            f"Multi-Teknikal: SNR + SMC (BOS/OB/FVG) + MMXM ({meth_conf.get('mmxm_model', 'NEUTRAL')}) + Fib OTE + MACD/VWAP",
+            f"Perbandingan 7 Timeframe (M1–D1: {align_label}) • ATR M15 {m15.get('atr_pips', 35.0)} pips",
         ]
         if economic_events:
             sources.append(f"Kalender Ekonomi: {economic_events[0].get('event_title', 'Agenda Makro')}")
@@ -728,48 +751,65 @@ class AIAgentEngine:
         dir_word = "naik (BUY)" if action == "BUY" else "turun (SELL)"
         dir_tone = "bullish" if action == "BUY" else "bearish"
         short_align = align_label.split("•")[0].strip()
+        meth_conf = confluence.get("methodology_confluence") or {}
+        smc_m15 = str(meth_conf.get("smc_m15") or "")
+        mmxm_lbl = str(meth_conf.get("mmxm_model") or "")
+        rng_lbl = str(meth_conf.get("range_zone") or "")
+        rng_pct = meth_conf.get("range_pct")
+        macd_lbl = str(meth_conf.get("macd_bias") or "")
+        vwap_lbl = str(meth_conf.get("vwap_pos") or "")
+        grade_lbl = str(meth_conf.get("confluence_grade") or "")
+
+        suite_summary = ""
+        if smc_m15 or mmxm_lbl:
+            suite_summary = (
+                f" Suite Institusional ({grade_lbl}): SMC={smc_m15}, MMXM={mmxm_lbl}, "
+                f"{rng_lbl} ({rng_pct:.0f}%), MACD={macd_lbl}/VWAP={vwap_lbl}."
+                if isinstance(rng_pct, (int, float))
+                else f" Suite Institusional ({grade_lbl}): SMC={smc_m15}, MMXM={mmxm_lbl}, MACD={macd_lbl}."
+            )
 
         if htf == itf == ltf and htf in ("BULLISH", "BEARISH"):
             tf_detail = (
-                f"Seluruh lapisan kompak {htf}: HTF (D1/H4/H1) {htf}, ITF (M30/M15) {itf}, "
-                f"dan LTF (M5/M1) {ltf} — mendukung peluang {dir_word} berprobabilitas tinggi."
+                f"Seluruh lapisan kompak {htf}: HTF {htf}, ITF {itf}, LTF {ltf}.{suite_summary} "
+                f"Mendukung eksekusi {dir_word} berkonfluensi tinggi."
             )
         else:
             tf_detail = (
-                f"Perbandingan 7 TF: HTF (D1/H4/H1) {htf}, ITF (M30/M15) {itf}, LTF (M5/M1) {ltf}. "
-                f"Eksekusi {dir_word} mengikuti dominasi arus dan momentum intraday terbaru."
+                f"Top-Down 7 TF: HTF {htf}, ITF {itf}, LTF {ltf}.{suite_summary} "
+                f"Eksekusi {dir_word} disaring lintas metode (SNR + SMC + MMXM + OTE)."
             )
 
         if execution_type == "INSTANT":
-            entry_tag = "SNIPER NOW"
+            entry_tag = f"SMC + SNR • {grade_lbl or 'NOW'}"
             default_entry_detail = (
-                f"Harga berada tepat di dekat struktur/EMA aktif dengan konfirmasi candle M1/M5 — "
-                f"siap eksekusi di {entry_zone} tanpa perlu mengejar harga."
+                f"Harga menyentuh zona konfluensi SNR/OB/FVG dengan konfirmasi M1/M5 — "
+                f"siap eksekusi di {entry_zone} tanpa mengejar harga."
             )
         else:
-            entry_tag = "SNIPER LIMIT"
+            entry_tag = f"OB/FVG/OTE • {grade_lbl or 'LIMIT'}"
             default_entry_detail = (
-                f"Anti-kejar harga: menunggu retest/pullback tipis ke zona {entry_zone} agar posisi masuk "
-                f"sedekat mungkin dengan batas struktur dan SL ketat tetap terlindungi."
+                f"Anti-kejar harga: menunggu retest ke zona konfluensi SNR/OB/FVG/OTE {entry_zone} "
+                f"agar SL ketat 30–50p terlindungi di balik struktur."
             )
 
         sl_side = "di bawah" if action == "BUY" else "di atas"
         default_sl_detail = (
-            f"SL ditaruh di ${stop_loss:.2f} (-{risk_p:.0f} pips) {sl_side} struktur swing terdekat — "
-            f"terjaga ketat di profil 30–50 pips sesuai volatilitas {session_name}."
+            f"SL ketat di ${stop_loss:.2f} (-{risk_p:.0f} pips) {sl_side} struktur Order Block / swing — "
+            f"terjaga di batas Money Management 30–50 pips ({session_name})."
         )
 
-        tp2_hint = f" • {tp2_source_detail}" if tp2_source_detail else " • struktur M15/H1"
+        tp2_hint = f" • {tp2_source_detail}" if tp2_source_detail else " • Liquidity Pool / H1 SNR"
         tp_detail = (
-            f"TP1 dikunci tepat +{r1_p:.0f} pips di ${tp1:.2f} (40% lot, RRR 1:{rrr_tp1} → langsung geser SL ke BEP). "
-            f"TP2 ${tp2:.2f} (+{r2_p:.0f}p{tp2_hint}, 40% lot → SL ke TP1) & TP3 ${tp3:.2f} (+{r3_p:.0f}p, 20% runner)."
+            f"TP1 +{r1_p:.0f}p di ${tp1:.2f} (40% lot, RRR 1:{rrr_tp1} → SL→BEP). "
+            f"TP2 ${tp2:.2f} (+{r2_p:.0f}p{tp2_hint} → SL→TP1) & TP3 ${tp3:.2f} (+{r3_p:.0f}p, 20% runner)."
         )
 
         return [
-            {"title": "Arah 7 Timeframe", "tag": short_align, "tone": dir_tone, "detail": tf_detail},
-            {"title": "Alasan Zona Entry", "tag": entry_tag, "tone": "cyan", "detail": entry_source_detail or default_entry_detail},
-            {"title": "Proteksi SL Ketat", "tag": f"-{risk_p:.0f} pips", "tone": "bearish", "detail": sl_source_detail or default_sl_detail},
-            {"title": "Target TP1–TP3", "tag": f"TP1 +{r1_p:.0f}p • {rrr}", "tone": "bullish", "detail": tp_detail},
+            {"title": "Konfluensi 7-TF & SMC/MMXM", "tag": short_align, "tone": dir_tone, "detail": tf_detail},
+            {"title": "Zona SNR / OB / FVG / OTE", "tag": entry_tag, "tone": "cyan", "detail": entry_source_detail or default_entry_detail},
+            {"title": "Proteksi SL Ketat (MM)", "tag": f"-{risk_p:.0f} pips", "tone": "bearish", "detail": sl_source_detail or default_sl_detail},
+            {"title": "Target TP1–TP3 & Likuiditas", "tag": f"TP1 +{r1_p:.0f}p • {rrr}", "tone": "bullish", "detail": tp_detail},
         ]
 
     @staticmethod
@@ -1069,10 +1109,14 @@ class AIAgentEngine:
                 and (int(z.get("htf_itf_count", 0)) >= 1 or int(z.get("touches", 0)) >= 2)
             ]
             if safe_zones:
-                # Prefer strong multi-TF / high-quality zones; among equally strong zones prefer reachable ones
+                # Prefer strong multi-methodology zones (SMC OB + FVG + Fib OTE + Flip SNR) at reachable distance
                 safe_zones.sort(
                     key=lambda z: (
                         int(z.get("quality_score", 70))
+                        + (10 if z.get("has_smc_ob") else 0)
+                        + (7 if z.get("has_fvg") else 0)
+                        + (6 if z.get("has_ote") else 0)
+                        + (6 if z.get("is_flip") else 0)
                         + (6 if int(z.get("htf_itf_count", 0)) >= 2 else 0)
                         + (4 if 60.0 <= float(z.get("distance_pips", 0)) <= 360.0 else 0)
                     ),
@@ -1546,6 +1590,52 @@ class AIAgentEngine:
         align_chk = str(confluence_chk.get("alignment_label") or raw_setup.get("mtf_alignment") or "").upper()
         is_mixed_chop = ("MIXED" in align_chk) or ("3B / 3S" in align_chk)
 
+        # Multi-Methodology Confluence & Anti-Countertrend Gate (SNR + SMC + MMXM + OTE + MACD/VWAP)
+        meth_chk = confluence_chk.get("methodology_confluence") or {}
+        bull_pillars = int(meth_chk.get("bullish_pillars") or 0)
+        bear_pillars = int(meth_chk.get("bearish_pillars") or 0)
+        range_pct = meth_chk.get("range_pct")
+        sweep_sig = str(meth_chk.get("sweep_signal") or "NONE")
+        smc_m15_ev = str(meth_chk.get("smc_m15") or "")
+        mmxm_mdl = str(meth_chk.get("mmxm_model") or "NEUTRAL")
+
+        countertrend_blocked = False
+        countertrend_reason = ""
+        if (bull_pillars + bear_pillars) > 0 and action in ("BUY", "SELL"):
+            if action == "SELL" and bear_pillars < 2 and bull_pillars >= 4 and sweep_sig != "BEARISH_BSL_SWEEP" and "BEARISH" not in smc_m15_ev:
+                countertrend_blocked = True
+                countertrend_reason = (
+                    f"Anti-Countertrend SMC/MMXM aktif: SELL ditahan karena konfluensi mayoritas BULLISH "
+                    f"({bull_pillars}/6 pilar, MMXM={mmxm_mdl}, SMC={smc_m15_ev}) dan belum ada BSL Sweep/Bearish CHoCH."
+                )
+            elif action == "BUY" and bull_pillars < 2 and bear_pillars >= 4 and sweep_sig != "BULLISH_SSL_SWEEP" and "BULLISH" not in smc_m15_ev:
+                countertrend_blocked = True
+                countertrend_reason = (
+                    f"Anti-Countertrend SMC/MMXM aktif: BUY ditahan karena konfluensi mayoritas BEARISH "
+                    f"({bear_pillars}/6 pilar, MMXM={mmxm_mdl}, SMC={smc_m15_ev}) dan belum ada SSL Sweep/Bullish CHoCH."
+                )
+
+        # Anti-FOMO Premium/Discount guard on INSTANT entries
+        if not countertrend_blocked and execution_type == "INSTANT" and isinstance(range_pct, (int, float)):
+            if action == "BUY" and range_pct >= 82.0:
+                safe_sups = [z for z in (confluence_chk.get("confluence_supports") or []) if 45.0 <= float(z.get("distance_pips", 0)) <= 420.0]
+                if safe_sups:
+                    execution_type = "LIMIT"
+                    entry_p = round(float(safe_sups[0]["price"]), 2)
+                    raw_setup["action_label"] = "BUY LIMIT (DISCOUNT / OB)"
+                else:
+                    countertrend_blocked = True
+                    countertrend_reason = f"Anti-FOMO: harga di Extreme Premium ({range_pct:.0f}%), tunggu pullback ke Discount/OTE."
+            elif action == "SELL" and range_pct <= 18.0:
+                safe_ress = [z for z in (confluence_chk.get("confluence_resistances") or []) if 45.0 <= float(z.get("distance_pips", 0)) <= 420.0]
+                if safe_ress:
+                    execution_type = "LIMIT"
+                    entry_p = round(float(safe_ress[0]["price"]), 2)
+                    raw_setup["action_label"] = "SELL LIMIT (PREMIUM / OB)"
+                else:
+                    countertrend_blocked = True
+                    countertrend_reason = f"Anti-FOMO: harga di Extreme Discount ({range_pct:.0f}%), tunggu retrace ke Premium/OTE."
+
         guard_wait_msg = ""
         if in_post_sl_cd and action in ("BUY", "SELL"):
             action = "WAIT"
@@ -1557,6 +1647,12 @@ class AIAgentEngine:
             raw_setup["action_label"] = f"WAIT • EVALUASI PASCA-SL ({cd_rem}m)"
             raw_setup["status_message"] = guard_wait_msg
             raw_setup["technical_rationale"] = lp.get("summary") or guard_wait_msg
+        elif countertrend_blocked and action in ("BUY", "SELL"):
+            action = "WAIT"
+            execution_type = "WAIT"
+            raw_setup["action_label"] = "WAIT • MENUNGGU KONFLUENSI SMC/MMXM"
+            raw_setup["status_message"] = countertrend_reason
+            raw_setup["technical_rationale"] = countertrend_reason
         elif block_mixed and is_mixed_chop and action in ("BUY", "SELL"):
             action = "WAIT"
             execution_type = "WAIT"
