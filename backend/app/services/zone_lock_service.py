@@ -114,15 +114,16 @@ class ZoneLockService:
             return True
 
         # Self-heal legacy pre-fix bugs:
-        # 1. Watch-only PANTAU zones must NEVER become RUNNING
-        if str(row.zone_role or "").upper() == "PANTAU" and row.status in ("RUNNING", "RUNNING_TP1_HIT"):
-            row.status = "PANTAU"
+        # 1. Retire any legacy PANTAU (watch-only) rows cleanly so only executable PATEN zones remain
+        if row.status == "PANTAU" or str(row.zone_role or "").upper() == "PANTAU":
+            row.status = "INVALIDATED"
+            row.is_active = False
             row.filled_at = None
             row.tp1_hit_at = None
             row.floating_pips = 0.0
-            row.max_favorable_pips = 0.0
-            row.max_adverse_pips = 0.0
-            dirty = True
+            row.realized_pips = 0.0
+            row.closed_at = now_dt
+            return True
 
         # 2. Outside-box INSTANT glitches (triggered outside [zone_low, zone_high]) retire cleanly
         if (
@@ -143,29 +144,6 @@ class ZoneLockService:
         filled_utc = _to_utc(row.filled_at)
         tp1_utc = _to_utc(row.tp1_hit_at)
         prev_mfe = float(row.max_favorable_pips or 0.0)
-
-        # Phase 0: PANTAU is watch-only (NEVER auto-fills into RUNNING); retire only if SL structure breaks
-        if row.status == "PANTAU":
-            for ts, _, h, l, _ in bars:
-                if ts <= locked_utc:
-                    continue
-                if (l <= sl) if is_buy else (h >= sl):
-                    row.status = "INVALIDATED"
-                    row.is_active = False
-                    row.filled_at = None
-                    row.realized_pips = 0.0
-                    row.floating_pips = 0.0
-                    row.closed_at = ts
-                    return True
-            if curr_price > 500.0 and ((curr_price <= sl) if is_buy else (curr_price >= sl)):
-                row.status = "INVALIDATED"
-                row.is_active = False
-                row.filled_at = None
-                row.realized_pips = 0.0
-                row.floating_pips = 0.0
-                row.closed_at = now_dt
-                return True
-            return dirty
 
         # Phase 1: PENDING_LIMIT -> watch for EXACT touch fill or pre-fill SL invalidation
         if row.status == "PENDING_LIMIT":
@@ -515,12 +493,11 @@ class ZoneLockService:
 
             raw_status = str(cand.get("status") or "SIAP LIMIT").upper()
             raw_exec = str(cand.get("execution_type") or "LIMIT").upper()
-            if raw_status == "ENTRY NOW" and raw_exec == "INSTANT":
+            if raw_status == "PANTAU":
+                continue
+            elif raw_status == "ENTRY NOW" and raw_exec == "INSTANT":
                 init_status = "RUNNING"
                 filled_ts = now_dt
-            elif raw_status == "PANTAU":
-                init_status = "PANTAU"
-                filled_ts = None
             else:
                 if curr_price > 500.0:
                     if (c_act == "BUY" and c_entry >= curr_price - 0.50) or (c_act == "SELL" and c_entry <= curr_price + 0.50):

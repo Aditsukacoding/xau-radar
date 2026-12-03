@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timezone
 from typing import List, Dict, Any
 from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy.orm import Session
@@ -28,7 +29,7 @@ async def _load_live_or_db_candles(
     """
     provider = get_data_provider()
     raw_res, price_res = await asyncio.gather(
-        asyncio.wait_for(provider.get_price_candles(symbol=symbol, timeframe=tf, count=count), timeout=8.0),
+        asyncio.wait_for(provider.get_price_candles(symbol=symbol, timeframe=tf, count=count), timeout=11.0),
         asyncio.wait_for(provider.get_latest_price(symbol), timeout=4.0),
         return_exceptions=True,
     )
@@ -41,7 +42,7 @@ async def _load_live_or_db_candles(
             curr_p = 0.0
 
     candles_list: List[Dict[str, Any]] = []
-    if isinstance(raw_res, list) and len(raw_res) >= 15:
+    if isinstance(raw_res, list) and len(raw_res) >= min(10, count):
         sorted_raw = sorted(raw_res, key=lambda c: c["timestamp"])
         candles_list = [dict(c) for c in sorted_raw]
     else:
@@ -52,6 +53,12 @@ async def _load_live_or_db_candles(
             .limit(count)
             .all()
         )
+        if db_rows:
+            newest_ts = db_rows[0].timestamp
+            if newest_ts.tzinfo is None:
+                newest_ts = newest_ts.replace(tzinfo=timezone.utc)
+            if (datetime.now(timezone.utc) - newest_ts).total_seconds() > 48 * 3600:
+                db_rows = []
         candles_list = [
             {
                 "id": c.id,

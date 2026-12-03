@@ -1820,7 +1820,7 @@ class TechnicalCalculator:
                 or (action == "SELL" and (trend_direction == "BEARISH" or str(price_action).startswith("BEARISH") or pat_bias == "BEARISH" or sweep_sig == "BEARISH_BSL_SWEEP" or "OVERBOUGHT" in stoch_sig))
             )
 
-            # Rule C: Strict Readiness Classification (ENTRY NOW vs SIAP LIMIT vs PANTAU)
+            # Rule C: Strict Readiness Classification (ONLY confirmed executable ENTRY NOW or SIAP LIMIT; skip unconfirmed PANTAU fillers)
             if inside_zone and len(methods) >= 2 and has_inst_backing and aligned_with_trend and dir_confirmed and (not near_eq_trap) and q_score >= 76:
                 status = "ENTRY NOW"
                 exec_type = "INSTANT"
@@ -1829,8 +1829,8 @@ class TechnicalCalculator:
                 (not near_eq_trap)
                 and 15.0 <= dist_pips <= 380.0
                 and (
-                    (len(methods) >= 2 and q_score >= 74 and (aligned_with_trend or len(confirmations) >= 2))
-                    or (has_inst_backing and aligned_with_trend and q_score >= 78)
+                    (len(methods) >= 2 and q_score >= 70)
+                    or (has_inst_backing and aligned_with_trend and q_score >= 74)
                 )
             ):
                 status = "SIAP LIMIT"
@@ -1838,9 +1838,7 @@ class TechnicalCalculator:
                 # Outer 35% institutional pocket resists front-edge sweep wicks
                 entry_p = round(z_low + (z_high - z_low) * 0.35, 2) if action == "BUY" else round(z_high - (z_high - z_low) * 0.35, 2)
             else:
-                status = "PANTAU"
-                exec_type = "LIMIT"
-                entry_p = round(latest_price - 1.50, 2) if (action == "BUY" and inside_zone) else (round(latest_price + 1.50, 2) if (action == "SELL" and inside_zone) else mid)
+                continue
 
             # Rule D: Dynamic Calibrated SL strictly 32.0–50.0 pips ($3.20–$5.00) strictly outside [z_low, z_high]
             vol_risk = min(4.80, max(3.60, atr_14 * 0.55))

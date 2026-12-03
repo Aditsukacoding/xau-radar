@@ -37,6 +37,7 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
   Timer? _livePricePollTimer;
   Timer? _indicatorsAutoSyncTimer;
   bool _isPollingTick = false;
+  DateTime? _lastThresholdSyncAt;
 
   @override
   void initState() {
@@ -73,8 +74,8 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
       }
     });
 
-    // Periodic background silent sync of indicators, candles & trade setup every 60s
-    _indicatorsAutoSyncTimer = Timer.periodic(const Duration(seconds: 60), (_) {
+    // Periodic background silent sync of indicators, candles & trade setup every 30s
+    _indicatorsAutoSyncTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       _loadTechnicalData(silent: true);
     });
   }
@@ -89,6 +90,37 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
         low: min(last.low, newPrice),
       );
     });
+
+    final zones = _indicators?.analyzedZones;
+    if (zones == null || zones.isEmpty) return;
+    bool needsSync = false;
+    for (final z in zones) {
+      if (!z.isRunning && (z.lockStatus == 'PENDING_LIMIT' || z.status == 'SIAP LIMIT')) {
+        if ((z.action == 'BUY' && newPrice <= z.entryPrice) ||
+            (z.action == 'SELL' && newPrice >= z.entryPrice)) {
+          needsSync = true;
+          break;
+        }
+      } else if (z.isRunning) {
+        final bool hitExit = z.action == 'BUY'
+            ? (newPrice <= z.stopLoss ||
+                (z.takeProfit2 > 0 && newPrice >= z.takeProfit2) ||
+                (!z.isTp1Hit && z.takeProfit1 > 0 && newPrice >= z.takeProfit1))
+            : (newPrice >= z.stopLoss ||
+                (z.takeProfit2 > 0 && newPrice <= z.takeProfit2) ||
+                (!z.isTp1Hit && z.takeProfit1 > 0 && newPrice <= z.takeProfit1));
+        if (hitExit) {
+          needsSync = true;
+          break;
+        }
+      }
+    }
+    if (needsSync &&
+        (_lastThresholdSyncAt == null ||
+            DateTime.now().difference(_lastThresholdSyncAt!).inSeconds >= 6)) {
+      _lastThresholdSyncAt = DateTime.now();
+      _loadTechnicalData(silent: true);
+    }
   }
 
   Future<void> _loadTechnicalData({bool silent = false}) async {

@@ -288,13 +288,24 @@ class LiveDataProvider(BaseDataProvider):
             "1d": ("1d", "6mo"),
         }
         interval, range_param = tf_map.get(tf, ("60m", "1mo"))
-        url = f"https://query1.finance.yahoo.com/v8/finance/chart/GC=F?interval={interval}&range={range_param}"
+        y_data = None
+        for y_host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+            url = f"https://{y_host}/v8/finance/chart/GC=F?interval={interval}&range={range_param}"
+            try:
+                async with httpx.AsyncClient(headers=HEADERS, timeout=5.5) as client:
+                    r = await client.get(url)
+                    if r.status_code == 200:
+                        cand_json = r.json()
+                        if cand_json and cand_json.get("chart", {}).get("result"):
+                            y_data = cand_json
+                            break
+            except Exception as host_err:
+                logger.warning(f"Yahoo {y_host} candle fetch attempt failed: {host_err}")
 
         try:
-            async with httpx.AsyncClient(headers=HEADERS, timeout=4.0) as client:
-                r = await client.get(url)
-                if r.status_code == 200:
-                    data = r.json()
+            if y_data is not None:
+                if True:
+                    data = y_data
                     res_chart = data["chart"]["result"][0]
                     meta_chart = res_chart.get("meta") or {}
                     gc_day_high = float(meta_chart.get("regularMarketDayHigh") or 0.0)
