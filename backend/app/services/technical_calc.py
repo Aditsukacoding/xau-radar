@@ -1722,7 +1722,7 @@ class TechnicalCalculator:
                 z_low = round(mid - 0.55, 2)
                 z_high = round(mid + 0.55, 2)
 
-            inside_zone = (z_low - 0.35) <= latest_price <= (z_high + 0.35)
+            inside_zone = z_low <= latest_price <= z_high
             # Rule B: Strict directional separation — must either be inside zone for ENTRY NOW or >= 15p away for LIMIT
             if action == "BUY" and (not inside_zone) and mid > latest_price - 1.50:
                 continue
@@ -1821,7 +1821,7 @@ class TechnicalCalculator:
             )
 
             # Rule C: Strict Readiness Classification (ENTRY NOW vs SIAP LIMIT vs PANTAU)
-            if inside_zone and (len(methods) >= 2 or has_inst_backing) and dir_confirmed and (not near_eq_trap) and q_score >= 68:
+            if inside_zone and len(methods) >= 2 and has_inst_backing and aligned_with_trend and dir_confirmed and (not near_eq_trap) and q_score >= 76:
                 status = "ENTRY NOW"
                 exec_type = "INSTANT"
                 entry_p = round(latest_price, 2)

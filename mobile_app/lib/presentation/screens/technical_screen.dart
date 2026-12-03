@@ -729,14 +729,19 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
                             ),
                           ),
                         ],
-                        const Spacer(),
-                        Text(
-                          'Q=${z.score}/100 • ${z.rrr}',
-                          style: const TextStyle(
-                            color: AppColors.gold,
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w800,
-                            fontFamily: 'DMSans',
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Q=${z.score}/100 • ${z.rrr}',
+                            textAlign: TextAlign.right,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: AppColors.gold,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                              fontFamily: 'DMSans',
+                            ),
                           ),
                         ),
                       ],
@@ -744,45 +749,54 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
                     if (isRunning) ...[
                       const SizedBox(height: 8),
                       Container(
+                        width: double.infinity,
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                         decoration: BoxDecoration(
                           color: pipsColor.withValues(alpha: 0.12),
                           borderRadius: BorderRadius.circular(9),
                           border: Border.all(color: pipsColor.withValues(alpha: 0.38), width: 0.8),
                         ),
-                        child: Row(
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          alignment: WrapAlignment.spaceBetween,
                           children: [
-                            Icon(LucideIcons.activity, size: 13, color: pipsColor),
-                            const SizedBox(width: 6),
-                            Text(
-                              'RUNNING ${livePips >= 0 ? '+' : ''}${livePips.toStringAsFixed(1)} pips',
-                              style: TextStyle(
-                                color: pipsColor,
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w800,
-                                fontFamily: 'DMSans',
-                                fontFeatures: const [FontFeature.tabularFigures()],
-                              ),
-                            ),
-                            if (z.isTp1Hit) ...[
-                              const SizedBox(width: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF10B981).withValues(alpha: 0.18),
-                                  borderRadius: BorderRadius.circular(5),
-                                ),
-                                child: const Text(
-                                  'TP1 HIT • SL→BEP',
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(LucideIcons.activity, size: 13, color: pipsColor),
+                                const SizedBox(width: 6),
+                                Text(
+                                  'RUNNING ${livePips >= 0 ? '+' : ''}${livePips.toStringAsFixed(1)} pips',
                                   style: TextStyle(
-                                    color: Color(0xFF10B981),
-                                    fontSize: 9,
+                                    color: pipsColor,
+                                    fontSize: 11.5,
                                     fontWeight: FontWeight.w800,
+                                    fontFamily: 'DMSans',
+                                    fontFeatures: const [FontFeature.tabularFigures()],
                                   ),
                                 ),
-                              ),
-                            ],
-                            const Spacer(),
+                                if (z.isTp1Hit) ...[
+                                  const SizedBox(width: 6),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF10B981).withValues(alpha: 0.18),
+                                      borderRadius: BorderRadius.circular(5),
+                                    ),
+                                    child: const Text(
+                                      'TP1 HIT • SL→BEP',
+                                      style: TextStyle(
+                                        color: Color(0xFF10B981),
+                                        fontSize: 9,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
                             Text(
                               'Peak +${livePeak.toStringAsFixed(1)}p${z.filledAtWib != null ? ' • ${z.filledAtWib}' : ''}',
                               style: const TextStyle(
@@ -824,12 +838,14 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
                     ),
                     const SizedBox(height: 8),
                     Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        _buildZoneLevelCol('ENTRY', '\$${z.entryPrice.toStringAsFixed(2)}', AppColors.gold),
-                        _buildZoneLevelCol('SL (-${z.riskPips.toStringAsFixed(0)}p)', '\$${z.stopLoss.toStringAsFixed(2)}', AppColors.bearish),
-                        _buildZoneLevelCol('TP1 (+${z.rewardTp1Pips.toStringAsFixed(0)}p)', '\$${z.takeProfit1.toStringAsFixed(2)}', AppColors.bullish),
-                        _buildZoneLevelCol('TP2 (+${z.rewardTp2Pips.toStringAsFixed(0)}p)', '\$${z.takeProfit2.toStringAsFixed(2)}', const Color(0xFF10B981)),
+                        Expanded(child: _buildZoneLevelCol('ENTRY', '\$${z.entryPrice.toStringAsFixed(2)}', AppColors.gold)),
+                        const SizedBox(width: 4),
+                        Expanded(child: _buildZoneLevelCol('SL (-${z.riskPips.toStringAsFixed(0)}p)', '\$${z.stopLoss.toStringAsFixed(2)}', AppColors.bearish)),
+                        const SizedBox(width: 4),
+                        Expanded(child: _buildZoneLevelCol('TP1 (+${z.rewardTp1Pips.toStringAsFixed(0)}p)', '\$${z.takeProfit1.toStringAsFixed(2)}', AppColors.bullish)),
+                        const SizedBox(width: 4),
+                        Expanded(child: _buildZoneLevelCol('TP2 (+${z.rewardTp2Pips.toStringAsFixed(0)}p)', '\$${z.takeProfit2.toStringAsFixed(2)}', const Color(0xFF10B981))),
                       ],
                     ),
                     const SizedBox(height: 8),
@@ -877,16 +893,25 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: const TextStyle(color: AppColors.textMuted, fontSize: 9.5, fontWeight: FontWeight.w600)),
-        const SizedBox(height: 2),
         Text(
-          value,
-          style: TextStyle(
-            color: col,
-            fontSize: 11.5,
-            fontWeight: FontWeight.w800,
-            fontFamily: 'DMSans',
-            fontFeatures: const [FontFeature.tabularFigures()],
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(color: AppColors.textMuted, fontSize: 9.5, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 2),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            value,
+            style: TextStyle(
+              color: col,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w800,
+              fontFamily: 'DMSans',
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
           ),
         ),
       ],

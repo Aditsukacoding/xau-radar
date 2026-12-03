@@ -23,7 +23,7 @@ MAX_TOTAL_ZONES = 6
 DUPLICATE_BAND_USD = 3.50
 SL_COOLDOWN_BAND_USD = 2.00
 SL_COOLDOWN_MINUTES = 60
-FILL_SPREAD_USD = 0.30
+FILL_SPREAD_USD = 0.0
 
 
 def _to_utc(dt: Optional[datetime]) -> Optional[datetime]:
@@ -113,13 +113,62 @@ class ZoneLockService:
             row.closed_at = now_dt
             return True
 
+        # Self-heal legacy pre-fix bugs:
+        # 1. Watch-only PANTAU zones must NEVER become RUNNING
+        if str(row.zone_role or "").upper() == "PANTAU" and row.status in ("RUNNING", "RUNNING_TP1_HIT"):
+            row.status = "PANTAU"
+            row.filled_at = None
+            row.tp1_hit_at = None
+            row.floating_pips = 0.0
+            row.max_favorable_pips = 0.0
+            row.max_adverse_pips = 0.0
+            dirty = True
+
+        # 2. Outside-box INSTANT glitches (triggered outside [zone_low, zone_high]) retire cleanly
+        if (
+            str(row.execution_type or "").upper() == "INSTANT"
+            and row.status in ("RUNNING", "RUNNING_TP1_HIT")
+            and (entry_p < float(row.zone_low or entry_p) - 0.05 or entry_p > float(row.zone_high or entry_p) + 0.05)
+        ):
+            row.status = "INVALIDATED"
+            row.is_active = False
+            row.filled_at = None
+            row.tp1_hit_at = None
+            row.floating_pips = 0.0
+            row.realized_pips = 0.0
+            row.closed_at = now_dt
+            return True
+
         locked_utc = _to_utc(row.locked_at) or now_dt
         filled_utc = _to_utc(row.filled_at)
         tp1_utc = _to_utc(row.tp1_hit_at)
         prev_mfe = float(row.max_favorable_pips or 0.0)
 
-        # Phase 1: PENDING_LIMIT or PANTAU -> watch for fill or pre-fill SL invalidation
-        if row.status in ("PENDING_LIMIT", "PANTAU"):
+        # Phase 0: PANTAU is watch-only (NEVER auto-fills into RUNNING); retire only if SL structure breaks
+        if row.status == "PANTAU":
+            for ts, _, h, l, _ in bars:
+                if ts <= locked_utc:
+                    continue
+                if (l <= sl) if is_buy else (h >= sl):
+                    row.status = "INVALIDATED"
+                    row.is_active = False
+                    row.filled_at = None
+                    row.realized_pips = 0.0
+                    row.floating_pips = 0.0
+                    row.closed_at = ts
+                    return True
+            if curr_price > 500.0 and ((curr_price <= sl) if is_buy else (curr_price >= sl)):
+                row.status = "INVALIDATED"
+                row.is_active = False
+                row.filled_at = None
+                row.realized_pips = 0.0
+                row.floating_pips = 0.0
+                row.closed_at = now_dt
+                return True
+            return dirty
+
+        # Phase 1: PENDING_LIMIT -> watch for EXACT touch fill or pre-fill SL invalidation
+        if row.status == "PENDING_LIMIT":
             for ts, _, h, l, _ in bars:
                 if ts <= locked_utc:
                     continue
@@ -146,7 +195,7 @@ class ZoneLockService:
                     break
 
             # Live spot check if still pending after historical bars
-            if row.status in ("PENDING_LIMIT", "PANTAU") and curr_price > 500.0:
+            if row.status == "PENDING_LIMIT" and curr_price > 500.0:
                 spot_sl = (curr_price <= sl) if is_buy else (curr_price >= sl)
                 spot_entry = (
                     (curr_price <= entry_p + FILL_SPREAD_USD)
@@ -401,7 +450,7 @@ class ZoneLockService:
             .filter(
                 LockedTechnicalZone.symbol == sym,
                 LockedTechnicalZone.timeframe == tf,
-                LockedTechnicalZone.status == "SL_HIT",
+                LockedTechnicalZone.status.in_(["SL_HIT", "INVALIDATED"]),
                 LockedTechnicalZone.closed_at >= sl_cutoff,
             )
             .all()
@@ -415,7 +464,7 @@ class ZoneLockService:
                 dirty_db = True
             if row.is_active:
                 surviving.append(row)
-            elif row.status == "SL_HIT":
+            elif row.status in ("SL_HIT", "INVALIDATED"):
                 recent_sl_rows.append(row)
 
         # Count surviving active slots per side and fill ONLY vacant slots
@@ -473,6 +522,9 @@ class ZoneLockService:
                 init_status = "PANTAU"
                 filled_ts = None
             else:
+                if curr_price > 500.0:
+                    if (c_act == "BUY" and c_entry >= curr_price - 0.50) or (c_act == "SELL" and c_entry <= curr_price + 0.50):
+                        continue
                 init_status = "PENDING_LIMIT"
                 filled_ts = None
 

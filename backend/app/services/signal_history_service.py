@@ -156,8 +156,8 @@ class SignalHistoryService:
                     hit_price = cl
                     break
 
-                # Zone fill tolerance ($0.30 realistic broker spread around entry price)
-                filled = (l <= entry_price + 0.30) if is_buy else (h >= entry_price - 0.30)
+                # Exact entry price touch for limit fill
+                filled = (l <= entry_price) if is_buy else (h >= entry_price)
                 if not filled:
                     continue
 
@@ -277,7 +277,7 @@ class SignalHistoryService:
                     closed_at = ref_now
                     hit_price = curr_price
                 else:
-                    filled_now = (curr_price <= entry_price + 0.30) if is_buy else (curr_price >= entry_price - 0.30)
+                    filled_now = (curr_price <= entry_price) if is_buy else (curr_price >= entry_price)
                     if filled_now:
                         triggered = True
                         triggered_at = ref_now
@@ -932,6 +932,7 @@ class SignalHistoryService:
                 db.query(LockedTechnicalZone)
                 .filter(
                     LockedTechnicalZone.symbol == sym,
+                    LockedTechnicalZone.zone_role != "PANTAU",
                     LockedTechnicalZone.status.in_(["RUNNING", "RUNNING_TP1_HIT", "TP2_HIT", "BEP_EXIT", "SL_HIT"]),
                 )
                 .order_by(

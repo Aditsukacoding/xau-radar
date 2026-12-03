@@ -39,6 +39,7 @@ class LiveDataProvider(BaseDataProvider):
     _calendar_cache: List[Dict[str, Any]] = []
     _calendar_cache_time: float = 0.0
     _xau_basis_cache: Optional[Tuple[float, float]] = None
+    _recent_live_bars: Dict[Tuple[str, str], Dict[datetime, Dict[str, Any]]] = {}
 
     @classmethod
     def _get_client(cls) -> httpx.AsyncClient:
@@ -443,27 +444,42 @@ class LiveDataProvider(BaseDataProvider):
                                         cur_bucket = None
 
                                     if cur_bucket is not None and res_out:
+                                        spot_c = xau_spot if xau_spot > 500.0 else float(live_bar["close"])
+                                        tv_candle = {
+                                            "symbol": sym_clean,
+                                            "timeframe": tf,
+                                            "timestamp": cur_bucket,
+                                            "open": round(float(live_bar["open"]), 2),
+                                            "high": round(max(float(live_bar["high"]), spot_c), 2),
+                                            "low": round(min(float(live_bar["low"]), spot_c), 2),
+                                            "close": round(spot_c, 2),
+                                            "volume": 1200.0,
+                                        }
+                                        buf_key = (sym_clean, tf)
+                                        buf = LiveDataProvider._recent_live_bars.setdefault(buf_key, {})
+                                        buf[cur_bucket] = tv_candle
+                                        if len(buf) > 6:
+                                            for old_k in sorted(buf.keys())[:-6]:
+                                                buf.pop(old_k, None)
+
+                                        # Fill any missing completed buckets between delayed Yahoo feed and current live bar
+                                        for b_ts in sorted(buf.keys()):
+                                            if res_out[-1]["timestamp"] < b_ts < cur_bucket:
+                                                res_out.append(dict(buf[b_ts]))
+
                                         last_b_ts = res_out[-1]["timestamp"]
                                         if last_b_ts == cur_bucket:
+                                            # Replace with exact 0-sec FOREXCOM:XAUUSD OHLC (avoid Yahoo basis jitter!)
                                             res_out[-1] = {
                                                 **res_out[-1],
-                                                "open": round(float(live_bar["open"]), 2),
-                                                "high": round(max(float(res_out[-1]["high"]), float(live_bar["high"])), 2),
-                                                "low": round(min(float(res_out[-1]["low"]), float(live_bar["low"])), 2),
-                                                "close": round(float(live_bar["close"]), 2),
+                                                "open": tv_candle["open"],
+                                                "high": tv_candle["high"],
+                                                "low": tv_candle["low"],
+                                                "close": tv_candle["close"],
                                             }
                                         elif cur_bucket > last_b_ts:
-                                            res_out.append({
-                                                "symbol": sym_clean,
-                                                "timeframe": tf,
-                                                "timestamp": cur_bucket,
-                                                "open": round(float(live_bar["open"]), 2),
-                                                "high": round(float(live_bar["high"]), 2),
-                                                "low": round(float(live_bar["low"]), 2),
-                                                "close": round(float(live_bar["close"]), 2),
-                                                "volume": 1200.0,
-                                            })
-                                            res_out = res_out[-count:]
+                                            res_out.append(tv_candle)
+                                        res_out = res_out[-count:]
                             except Exception as align_err:
                                 logger.debug(f"Spot basis alignment skipped for {sym_clean} {tf}: {align_err}")
                         LiveDataProvider._candle_cache[cache_key] = res_out
