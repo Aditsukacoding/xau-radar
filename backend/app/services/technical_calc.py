@@ -866,22 +866,35 @@ class TechnicalCalculator:
         for i in range(1, n - 3):
             o_i, h_i, l_i, c_i = float(recent[i]["open"]), float(recent[i]["high"]), float(recent[i]["low"]), float(recent[i]["close"])
             body_i = abs(c_i - o_i)
+            loc_hi = max(float(recent[m]["high"]) for m in range(max(0, i - 2), i + 1))
+            loc_lo = min(float(recent[m]["low"]) for m in range(max(0, i - 2), i + 1))
 
-            # Candidate Bullish OB: bearish candle right before strong bullish displacement breaking h_i
+            # Candidate Bullish OB: bearish/small base candle right before strong bullish displacement
             if c_i < o_i or body_i <= max(0.35, atr_14 * 0.25):
-                for j in range(i + 1, min(i + 3, n - 1)):
+                for j in range(i + 1, min(i + 3, n)):
                     disp = float(recent[j]["close"]) - float(recent[j]["open"])
-                    if disp >= disp_min and float(recent[j]["close"]) > h_i:
-                        mitigated = any(float(recent[k]["close"]) < (l_i - 0.30) for k in range(j + 1, n - 1))
+                    if disp >= disp_min and float(recent[j]["close"]) > max(h_i, loc_hi - 0.15):
                         mid = round((l_i + h_i) / 2.0, 2)
-                        dist_p = round(abs(current_price - mid) * 10.0, 1)
-                        if not mitigated and mid < current_price - 0.60 and 15.0 <= dist_p <= 520.0:
-                            z_low = round(max(mid - 0.85, l_i), 2)
-                            z_high = round(min(mid + 0.85, h_i), 2)
+                        half_sp = min(2.40, max(0.55, (h_i - l_i) * 0.5), max(0.95, atr_14 * 0.22))
+                        z_low = round(max(l_i, mid - half_sp), 2)
+                        z_high = round(min(h_i, mid + half_sp), 2)
+                        if z_high <= z_low:
+                            z_low, z_high = round(mid - 0.55, 2), round(mid + 0.55, 2)
+                        z_mid = round((z_low + z_high) / 2.0, 2)
+
+                        # Check strictly through live bar n-1: no close break, no stop-hunt wick below l_i, <2 deep mid mitigations
+                        later = recent[j + 1 : n]
+                        broken = any(
+                            float(b["close"]) < z_low or float(b["low"]) < l_i - 0.25
+                            for b in later
+                        )
+                        deep_mit = sum(1 for b in later if float(b["low"]) <= z_mid)
+                        dist_p = round(abs(current_price - z_mid) * 10.0, 1)
+                        if not broken and deep_mit < 2 and z_high < current_price - 0.20 and 15.0 <= dist_p <= 520.0:
                             bullish_obs.append({
-                                "price": mid,
-                                "low": min(z_low, z_high),
-                                "high": max(z_low, z_high),
+                                "price": z_mid,
+                                "low": z_low,
+                                "high": z_high,
                                 "displacement_atr": round(disp / max(0.5, atr_14), 2),
                                 "distance_pips": dist_p,
                                 "zone_type": "SMC_OB",
@@ -889,21 +902,31 @@ class TechnicalCalculator:
                             })
                         break
 
-            # Candidate Bearish OB: bullish candle right before strong bearish displacement breaking l_i
+            # Candidate Bearish OB: bullish/small base candle right before strong bearish displacement
             if c_i > o_i or body_i <= max(0.35, atr_14 * 0.25):
-                for j in range(i + 1, min(i + 3, n - 1)):
+                for j in range(i + 1, min(i + 3, n)):
                     disp = float(recent[j]["open"]) - float(recent[j]["close"])
-                    if disp >= disp_min and float(recent[j]["close"]) < l_i:
-                        mitigated = any(float(recent[k]["close"]) > (h_i + 0.30) for k in range(j + 1, n - 1))
+                    if disp >= disp_min and float(recent[j]["close"]) < min(l_i, loc_lo + 0.15):
                         mid = round((l_i + h_i) / 2.0, 2)
-                        dist_p = round(abs(mid - current_price) * 10.0, 1)
-                        if not mitigated and mid > current_price + 0.60 and 15.0 <= dist_p <= 520.0:
-                            z_low = round(max(mid - 0.85, l_i), 2)
-                            z_high = round(min(mid + 0.85, h_i), 2)
+                        half_sp = min(2.40, max(0.55, (h_i - l_i) * 0.5), max(0.95, atr_14 * 0.22))
+                        z_low = round(max(l_i, mid - half_sp), 2)
+                        z_high = round(min(h_i, mid + half_sp), 2)
+                        if z_high <= z_low:
+                            z_low, z_high = round(mid - 0.55, 2), round(mid + 0.55, 2)
+                        z_mid = round((z_low + z_high) / 2.0, 2)
+
+                        later = recent[j + 1 : n]
+                        broken = any(
+                            float(b["close"]) > z_high or float(b["high"]) > h_i + 0.25
+                            for b in later
+                        )
+                        deep_mit = sum(1 for b in later if float(b["high"]) >= z_mid)
+                        dist_p = round(abs(z_mid - current_price) * 10.0, 1)
+                        if not broken and deep_mit < 2 and z_low > current_price + 0.20 and 15.0 <= dist_p <= 520.0:
                             bearish_obs.append({
-                                "price": mid,
-                                "low": min(z_low, z_high),
-                                "high": max(z_low, z_high),
+                                "price": z_mid,
+                                "low": z_low,
+                                "high": z_high,
                                 "displacement_atr": round(disp / max(0.5, atr_14), 2),
                                 "distance_pips": dist_p,
                                 "zone_type": "SMC_OB",
@@ -911,9 +934,16 @@ class TechnicalCalculator:
                             })
                         break
 
-        bullish_obs.sort(key=lambda z: (z["distance_pips"] < 40.0, -z["displacement_atr"], z["distance_pips"]))
-        bearish_obs.sort(key=lambda z: (z["distance_pips"] < 40.0, -z["displacement_atr"], z["distance_pips"]))
-        return {"bullish_obs": bullish_obs[:4], "bearish_obs": bearish_obs[:4]}
+        def _dedup_obs(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            items.sort(key=lambda z: (-z["start_ts"], -z["displacement_atr"]))
+            kept: List[Dict[str, Any]] = []
+            for item in items:
+                if all(abs(item["price"] - k["price"]) >= 2.00 for k in kept):
+                    kept.append(item)
+            kept.sort(key=lambda z: (z["distance_pips"] < 35.0, -z["displacement_atr"], z["distance_pips"]))
+            return kept[:4]
+
+        return {"bullish_obs": _dedup_obs(bullish_obs), "bearish_obs": _dedup_obs(bearish_obs)}
 
     @staticmethod
     def _detect_fvg(
@@ -921,7 +951,7 @@ class TechnicalCalculator:
         current_price: float,
         atr_14: float,
     ) -> Dict[str, List[Dict[str, Any]]]:
-        """Detects unfilled 3-candle ICT Fair Value Gaps (imbalance zones)."""
+        """Detects genuinely unfilled 3-candle ICT Fair Value Gaps (imbalance zones)."""
         recent = candles[-80:] if len(candles) > 80 else candles
         n = len(recent)
         bullish_fvgs: List[Dict[str, Any]] = []
@@ -930,37 +960,49 @@ class TechnicalCalculator:
             return {"bullish_fvgs": bullish_fvgs, "bearish_fvgs": bearish_fvgs}
 
         min_gap = max(0.40, atr_14 * 0.14)
-        for i in range(2, n - 1):
-            c0_h, c0_l = float(recent[i - 2]["high"]), float(recent[i - 2]["low"])
-            c2_h, c2_l = float(recent[i]["high"]), float(recent[i]["low"])
+        for i in range(2, n):
+            c0_h = float(recent[i - 2]["high"])
+            c0_l = float(recent[i - 2]["low"])
+            c2_h = float(recent[i]["high"])
+            c2_l = float(recent[i]["low"])
 
-            # Bullish FVG: gap between candle[i-2].high and candle[i].low
+            # Bullish FVG: unfilled gap between candle[i-2].high and candle[i].low
             if c2_l - c0_h >= min_gap:
-                filled = any(float(recent[k]["low"]) <= c0_h + 0.15 for k in range(i + 1, n - 1))
+                gap = c2_l - c0_h
                 mid = round((c0_h + c2_l) / 2.0, 2)
+                later = recent[i + 1 : n]
+                filled = any(
+                    float(b["low"]) <= c0_h + gap * 0.25 or float(b["close"]) < mid
+                    for b in later
+                )
                 dist_p = round(abs(current_price - mid) * 10.0, 1)
-                if not filled and mid < current_price - 0.50 and 15.0 <= dist_p <= 520.0:
+                if not filled and c2_l < current_price - 0.10 and 15.0 <= dist_p <= 520.0:
                     bullish_fvgs.append({
                         "price": mid,
                         "low": round(c0_h, 2),
                         "high": round(c2_l, 2),
-                        "gap_pips": round((c2_l - c0_h) * 10.0, 1),
+                        "gap_pips": round(gap * 10.0, 1),
                         "distance_pips": dist_p,
                         "zone_type": "SMC_FVG",
                         "start_ts": TechnicalCalculator._to_unix_sec(recent[i - 2]["timestamp"]),
                     })
 
-            # Bearish FVG: gap between candle[i].high and candle[i-2].low
+            # Bearish FVG: unfilled gap between candle[i].high and candle[i-2].low
             if c0_l - c2_h >= min_gap:
-                filled = any(float(recent[k]["high"]) >= c0_l - 0.15 for k in range(i + 1, n - 1))
+                gap = c0_l - c2_h
                 mid = round((c2_h + c0_l) / 2.0, 2)
+                later = recent[i + 1 : n]
+                filled = any(
+                    float(b["high"]) >= c0_l - gap * 0.25 or float(b["close"]) > mid
+                    for b in later
+                )
                 dist_p = round(abs(mid - current_price) * 10.0, 1)
-                if not filled and mid > current_price + 0.50 and 15.0 <= dist_p <= 520.0:
+                if not filled and c2_h > current_price + 0.10 and 15.0 <= dist_p <= 520.0:
                     bearish_fvgs.append({
                         "price": mid,
                         "low": round(c2_h, 2),
                         "high": round(c0_l, 2),
-                        "gap_pips": round((c0_l - c2_h) * 10.0, 1),
+                        "gap_pips": round(gap * 10.0, 1),
                         "distance_pips": dist_p,
                         "zone_type": "SMC_FVG",
                         "start_ts": TechnicalCalculator._to_unix_sec(recent[i - 2]["timestamp"]),
@@ -1343,10 +1385,33 @@ class TechnicalCalculator:
 
     @staticmethod
     def _calculate_pivot_points(candles: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """Computes Classic Floor Pivot Points (P, R1, R2, S1, S2) from the prior session range."""
+        """Computes authentic UTC Daily Classic Floor Pivot Points (P, R1, R2, S1, S2) from the prior completed UTC session."""
         if not candles:
             return {}
-        ref = candles[-25:-1] if len(candles) >= 25 else (candles[:-1] or candles)
+        if len(candles) == 1:
+            ref = candles
+        else:
+            ts_last = TechnicalCalculator._to_unix_sec(candles[-1]["timestamp"])
+            ts_prev = TechnicalCalculator._to_unix_sec(candles[-2]["timestamp"])
+            dt_sec = max(60, ts_last - ts_prev)
+            if dt_sec >= 43200:
+                ref = [candles[-2]]
+            else:
+                latest_day = datetime.fromtimestamp(ts_last, tz=timezone.utc).date()
+                by_day: Dict[Any, List[Dict[str, Any]]] = {}
+                for c in candles[:-1]:
+                    c_ts = TechnicalCalculator._to_unix_sec(c["timestamp"])
+                    if c_ts <= 0:
+                        continue
+                    c_day = datetime.fromtimestamp(c_ts, tz=timezone.utc).date()
+                    if c_day < latest_day:
+                        by_day.setdefault(c_day, []).append(c)
+                if by_day and len(by_day[max(by_day.keys())]) >= 2:
+                    ref = by_day[max(by_day.keys())]
+                else:
+                    bars_per_day = min(len(candles) - 1, max(6, int(round(86400.0 / dt_sec))))
+                    ref = candles[-bars_per_day - 1 : -1] or candles[:-1]
+
         p_high = max(float(c["high"]) for c in ref)
         p_low = min(float(c["low"]) for c in ref)
         p_close = float(ref[-1]["close"])
@@ -1451,14 +1516,14 @@ class TechnicalCalculator:
         last_c = float(recent[-1]["close"])
         tol = max(0.95, atr_14 * 0.28)
 
-        # Double Bottom (W)
+        # Double Bottom (W) — active only while actionable near base/neckline (not already extended 1.8*ATR past neckline)
         if len(valleys) >= 2:
             i1, l1 = valleys[-2]
             i2, l2 = valleys[-1]
             if 4 <= (i2 - i1) <= 40 and abs(l1 - l2) <= tol and n - 1 - i2 <= 16:
                 mid_hi = max(float(recent[m]["high"]) for m in range(i1 + 1, i2))
                 base_lo = min(l1, l2)
-                if mid_hi - base_lo >= max(1.5, atr_14 * 0.65) and last_c >= base_lo - 0.5:
+                if mid_hi - base_lo >= max(1.5, atr_14 * 0.65) and (base_lo - 0.5) <= last_c <= (mid_hi + atr_14 * 1.8):
                     return {
                         "pattern": "DOUBLE_BOTTOM",
                         "bias": "BULLISH",
@@ -1466,14 +1531,14 @@ class TechnicalCalculator:
                         "note": f"Pola Double Bottom (W) terbentuk di ${base_lo:.2f} dengan pantulan menuju neckline ${mid_hi:.2f}.",
                     }
 
-        # Double Top (M)
+        # Double Top (M) — active only while actionable near top/neckline
         if len(peaks) >= 2:
             i1, h1 = peaks[-2]
             i2, h2 = peaks[-1]
             if 4 <= (i2 - i1) <= 40 and abs(h1 - h2) <= tol and n - 1 - i2 <= 16:
                 mid_lo = min(float(recent[m]["low"]) for m in range(i1 + 1, i2))
                 top_hi = max(h1, h2)
-                if top_hi - mid_lo >= max(1.5, atr_14 * 0.65) and last_c <= top_hi + 0.5:
+                if top_hi - mid_lo >= max(1.5, atr_14 * 0.65) and (mid_lo - atr_14 * 1.8) <= last_c <= (top_hi + 0.5):
                     return {
                         "pattern": "DOUBLE_TOP",
                         "bias": "BEARISH",
@@ -1629,14 +1694,24 @@ class TechnicalCalculator:
         analyzed_buy: List[Dict[str, Any]] = []
         analyzed_sell: List[Dict[str, Any]] = []
 
+        dynamic_only_tags = {"BB Upper", "BB Lower", "EMA 21", "SMA 50"}
+        eq_trap_prices: List[float] = (
+            [float(p) for p in (liquidity.get("bsl_pools") or [])]
+            + [float(p) for p in (liquidity.get("ssl_pools") or [])]
+            + [
+                float(b["price"])
+                for b in (liquidity.get("brackets") or [])
+                if b.get("type") in ("EQH", "EQL")
+            ]
+        )
+
         for cl in clusters:
             action = cl["action"]
             items = cl["items"]
             mid = round(cl["avg"], 2)
-            # Directional check relative to live price
-            if action == "BUY" and mid > latest_price + 1.50:
-                continue
-            if action == "SELL" and mid < latest_price - 1.50:
+            # Rule A: Reject pure standalone dynamic indicator clusters (BB/EMA/SMA alone are NOT structural zones)
+            methods = list(dict.fromkeys(x[3] for x in items))
+            if all(m in dynamic_only_tags for m in methods):
                 continue
 
             raw_lo = min(x[0] for x in items)
@@ -1647,13 +1722,28 @@ class TechnicalCalculator:
                 z_low = round(mid - 0.55, 2)
                 z_high = round(mid + 0.55, 2)
 
+            inside_zone = (z_low - 0.35) <= latest_price <= (z_high + 0.35)
+            # Rule B: Strict directional separation — must either be inside zone for ENTRY NOW or >= 15p away for LIMIT
+            if action == "BUY" and (not inside_zone) and mid > latest_price - 1.50:
+                continue
+            if action == "SELL" and (not inside_zone) and mid < latest_price + 1.50:
+                continue
+
             dist_pips = round(abs(mid - latest_price) * 10.0, 1)
             if dist_pips > 480.0:
                 continue
 
-            methods = list(dict.fromkeys(x[3] for x in items))
             start_ts = min((x[5] for x in items if x[5] > 0), default=default_ts)
             method_w = sum(x[4] for x in items)
+
+            has_inst_backing = any(m in ("SMC OB", "Flip RBS", "Flip SBR", "Fib OTE", "FVG") for m in methods)
+            aligned_with_trend = (
+                (action == "BUY" and (trend_direction == "BULLISH" or smc_bias == "BULLISH"))
+                or (action == "SELL" and (trend_direction == "BEARISH" or smc_bias == "BEARISH"))
+            )
+            near_eq_trap = any(abs(mid - lp) <= 1.20 for lp in eq_trap_prices) and not any(
+                m in ("SMC OB", "Flip RBS", "Flip SBR", "Fib OTE") for m in methods
+            )
 
             # Evaluate full multi-technical confirmations for THIS specific zone
             confirmations: List[str] = []
@@ -1719,36 +1809,52 @@ class TechnicalCalculator:
             elif dist_pips <= 18.0:
                 score += 3.0
 
+            if near_eq_trap:
+                score -= 12.0
+
             q_score = int(round(max(58.0, min(96.0, score))))
-            if dist_pips <= 18.0 and q_score >= 66:
+
+            # Directional candlestick/oscillator confirmation required for INSTANT entry
+            dir_confirmed = (
+                (action == "BUY" and (trend_direction == "BULLISH" or str(price_action).startswith("BULLISH") or pat_bias == "BULLISH" or sweep_sig == "BULLISH_SSL_SWEEP" or "OVERSOLD" in stoch_sig))
+                or (action == "SELL" and (trend_direction == "BEARISH" or str(price_action).startswith("BEARISH") or pat_bias == "BEARISH" or sweep_sig == "BEARISH_BSL_SWEEP" or "OVERBOUGHT" in stoch_sig))
+            )
+
+            # Rule C: Strict Readiness Classification (ENTRY NOW vs SIAP LIMIT vs PANTAU)
+            if inside_zone and (len(methods) >= 2 or has_inst_backing) and dir_confirmed and (not near_eq_trap) and q_score >= 68:
                 status = "ENTRY NOW"
                 exec_type = "INSTANT"
                 entry_p = round(latest_price, 2)
-            elif dist_pips <= 380.0 and q_score >= 68:
+            elif (not near_eq_trap) and 15.0 <= dist_pips <= 380.0 and ((len(methods) >= 2 and q_score >= 72) or (has_inst_backing and aligned_with_trend and q_score >= 76)):
                 status = "SIAP LIMIT"
                 exec_type = "LIMIT"
                 entry_p = mid
             else:
                 status = "PANTAU"
                 exec_type = "LIMIT"
-                entry_p = mid
+                entry_p = round(latest_price - 1.50, 2) if (action == "BUY" and inside_zone) else (round(latest_price + 1.50, 2) if (action == "SELL" and inside_zone) else mid)
 
-            # Strict Money Management: SL ALWAYS locked to 30.0–50.0 pips ($3.00–$5.00)!
-            base_risk = max(3.40, min(4.80, atr_14 * 0.92))
+            # Rule D: Dynamic Calibrated SL strictly 30.0–50.0 pips ($3.00–$5.00) strictly outside [z_low, z_high]
+            vol_risk = min(4.60, max(3.20, atr_14 * 0.38))
             if action == "BUY":
-                edge_buf = (entry_p - z_low) + 1.65
-                risk = round(max(3.00, min(5.00, max(base_risk, edge_buf))), 2)
+                tail_risk = (entry_p - z_low) + 1.65
+                risk = round(max(3.20, min(5.00, max(vol_risk, tail_risk))), 2)
                 sl = round(entry_p - risk, 2)
+                if sl >= z_low - 1.00:
+                    risk = round(min(5.00, (entry_p - z_low) + 1.25), 2)
+                    sl = round(entry_p - risk, 2)
                 tp1 = round(entry_p + max(5.00, round(risk * 1.35, 2)), 2)
-                # Aim TP2 toward nearest opposing zone/pivot/R1 or 2.8x risk
                 opp_targets = sorted(
                     [x[2] for x in raw_cands if x[0] == "SELL" and (entry_p + 9.50) <= x[2] <= (entry_p + 25.00)]
                 )
                 tp2 = round(opp_targets[0] - 0.50, 2) if opp_targets else round(entry_p + max(11.00, round(risk * 2.8, 2)), 2)
             else:
-                edge_buf = (z_high - entry_p) + 1.65
-                risk = round(max(3.00, min(5.00, max(base_risk, edge_buf))), 2)
+                tail_risk = (z_high - entry_p) + 1.65
+                risk = round(max(3.20, min(5.00, max(vol_risk, tail_risk))), 2)
                 sl = round(entry_p + risk, 2)
+                if sl <= z_high + 1.00:
+                    risk = round(min(5.00, (z_high - entry_p) + 1.25), 2)
+                    sl = round(entry_p + risk, 2)
                 tp1 = round(entry_p - max(5.00, round(risk * 1.35, 2)), 2)
                 opp_targets = sorted(
                     [x[2] for x in raw_cands if x[0] == "BUY" and (entry_p - 25.00) <= x[2] <= (entry_p - 9.50)],
@@ -1761,14 +1867,18 @@ class TechnicalCalculator:
             risk_p = round(risk * 10.0, 1)
             rrr = f"1 : {round(r2_p / max(1.0, risk_p), 1)}"
 
-            conf_txt = ", ".join(confirmations[:4]) if confirmations else "Struktur harga + MM ketat 30–50p"
+            conf_txt = ", ".join(confirmations[:4]) if confirmations else "Menunggu konfirmasi arah tren & candle"
             meth_txt = " + ".join(methods)
             dir_desc = "zona beli (Demand)" if action == "BUY" else "zona jual (Supply)"
+            if near_eq_trap:
+                advice_txt = "Waspada sweep likuiditas EQH/EQL — tunggu sweep & reclaim sebelum masuk."
+            elif status == "PANTAU":
+                advice_txt = f"Zona belum cukup konfluensi ({status}) — tunggu konfirmasi rejection/engulfing candle M5/M15 sebelum entry."
+            else:
+                advice_txt = f"Rekomendasi {action} {exec_type} @ ${entry_p:.2f}, SL ${sl:.2f} (-{risk_p:.0f}p), TP1 ${tp1:.2f} (+{r1_p:.0f}p), TP2 ${tp2:.2f} (+{r2_p:.0f}p)."
             tech_note = (
                 f"Zona {meth_txt} di ${z_low:.2f}–${z_high:.2f} terdeteksi sebagai {dir_desc}. "
-                f"Konfirmasi lintas metode: {conf_txt}. "
-                f"Rekomendasi {action} {exec_type} @ ${entry_p:.2f}, SL ${sl:.2f} (-{risk_p:.0f}p), "
-                f"TP1 ${tp1:.2f} (+{r1_p:.0f}p), TP2 ${tp2:.2f} (+{r2_p:.0f}p)."
+                f"Konfirmasi: {conf_txt}. {advice_txt}"
             )
 
             entry_obj = {
