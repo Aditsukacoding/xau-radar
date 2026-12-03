@@ -10,6 +10,7 @@ import '../../data/models/technical_indicators_model.dart';
 import '../../data/models/trade_setup_model.dart';
 
 const String _tvLwViewType = 'tv-lightweight-zone-chart-v1';
+const int _wibOffsetSeconds = 25200; // +7h WIB (UTC+7)
 
 bool _tvLwViewFactoryRegistered = false;
 bool _tvLwListenerRegistered = false;
@@ -54,11 +55,13 @@ Widget buildTvLightweightWidget({
   TechnicalIndicatorsModel? indicators,
   TradeSetupModel? tradeSetup,
   required String timeframe,
+  required bool showStructure,
   required bool showSmcObFvg,
   required bool showSnrFlip,
   required bool showOteLiq,
   required bool showEmaVwap,
   required bool showSetup,
+  required bool isLightTheme,
   required ValueChanged<String> onTimeframeChanged,
   double height = 430,
 }) {
@@ -74,7 +77,7 @@ Widget buildTvLightweightWidget({
           ..style.width = '100%'
           ..style.height = '100%'
           ..style.display = 'block'
-          ..style.backgroundColor = '#131722'
+          ..style.backgroundColor = isLightTheme ? '#FFFFFF' : '#131722'
           ..srcdoc = _buildLightweightHtml().toJS;
         _tvLwIframeReady = false;
         _tvLwActiveIframe = iframe;
@@ -88,17 +91,19 @@ Widget buildTvLightweightWidget({
     indicators: indicators,
     tradeSetup: tradeSetup,
     timeframe: timeframe,
+    showStructure: showStructure,
     showSmcObFvg: showSmcObFvg,
     showSnrFlip: showSnrFlip,
     showOteLiq: showOteLiq,
     showEmaVwap: showEmaVwap,
     showSetup: showSetup,
+    isLightTheme: isLightTheme,
   );
 
   return Container(
     height: height,
     width: double.infinity,
-    color: const Color(0xFF131722),
+    color: isLightTheme ? Colors.white : const Color(0xFF131722),
     child: const HtmlElementView(viewType: _tvLwViewType),
   );
 }
@@ -108,20 +113,19 @@ void _dispatchChartData({
   required TechnicalIndicatorsModel? indicators,
   required TradeSetupModel? tradeSetup,
   required String timeframe,
+  required bool showStructure,
   required bool showSmcObFvg,
   required bool showSnrFlip,
   required bool showOteLiq,
   required bool showEmaVwap,
   required bool showSetup,
+  required bool isLightTheme,
 }) {
   if (candles.isEmpty) return;
 
-  // Lightweight Charts requires strictly ascending unique integer timestamps.
-  // Shift +7h (25200s) so axis ticks & crosshair natively display WIB (UTC+7).
-  const int wibOffsetSeconds = 25200;
   final Map<int, Map<String, dynamic>> byTime = {};
   for (final c in candles) {
-    final t = (c.timestamp.toUtc().millisecondsSinceEpoch ~/ 1000) + wibOffsetSeconds;
+    final t = (c.timestamp.toUtc().millisecondsSinceEpoch ~/ 1000) + _wibOffsetSeconds;
     byTime[t] = {
       'time': t,
       'open': double.parse(c.open.toStringAsFixed(2)),
@@ -145,14 +149,15 @@ void _dispatchChartData({
   final String zoneSig = _buildZoneSignature(
     indicators: indicators,
     tradeSetup: tradeSetup,
+    showStructure: showStructure,
     showSmcObFvg: showSmcObFvg,
     showSnrFlip: showSnrFlip,
     showOteLiq: showOteLiq,
     showEmaVwap: showEmaVwap,
     showSetup: showSetup,
+    isLightTheme: isLightTheme,
   );
-  final String fullSig =
-      '$timeframe|${bars.length}|$firstT|$lastT|$zoneSig';
+  final String fullSig = '$timeframe|${bars.length}|$firstT|$lastT|$zoneSig';
 
   if (fullSig != _lastFullSignature || _cachedFullPayloadMap == null) {
     final bool timeframeChanged =
@@ -161,14 +166,24 @@ void _dispatchChartData({
 
     final ema9 = showEmaVwap ? _computeEmaSeries(bars, 9) : <Map<String, dynamic>>[];
     final ema21 = showEmaVwap ? _computeEmaSeries(bars, 21) : <Map<String, dynamic>>[];
+    final brackets = <Map<String, dynamic>>[];
     final zones = <Map<String, dynamic>>[];
     final priceLines = <Map<String, dynamic>>[];
+    final Map<String, dynamic>? setupBox = _buildSetupBox(
+      tradeSetup: tradeSetup,
+      showSetup: showSetup,
+    );
+
+    final int defaultZoneStart = bars[max(0, bars.length - 30)]['time'] as int;
 
     _populateOverlays(
+      brackets: brackets,
       zones: zones,
       priceLines: priceLines,
+      defaultZoneStart: defaultZoneStart,
       indicators: indicators,
       tradeSetup: tradeSetup,
+      showStructure: showStructure,
       showSmcObFvg: showSmcObFvg,
       showSnrFlip: showSnrFlip,
       showOteLiq: showOteLiq,
@@ -179,11 +194,14 @@ void _dispatchChartData({
     final payload = <String, dynamic>{
       'type': 'SET_DATA',
       'resetRange': firstLoad || timeframeChanged,
+      'theme': isLightTheme ? 'light' : 'dark',
       'timeframe': timeframe.toLowerCase(),
       'candles': bars,
       'ema9': ema9,
       'ema21': ema21,
+      'brackets': brackets,
       'zones': zones,
+      'setupBox': setupBox,
       'priceLines': priceLines,
     };
 
@@ -201,8 +219,8 @@ void _dispatchChartData({
   if (tickSig != _lastTickSignature) {
     _lastTickSignature = tickSig;
 
-    // Keep cached full payload synchronized in case user switches tabs & remounts iframe.
-    final cachedCandles = _cachedFullPayloadMap!['candles'] as List<Map<String, dynamic>>;
+    final cachedCandles =
+        _cachedFullPayloadMap!['candles'] as List<Map<String, dynamic>>;
     if (cachedCandles.isNotEmpty) {
       cachedCandles[cachedCandles.length - 1] = Map<String, dynamic>.from(lastBar);
       if (showEmaVwap) {
@@ -228,38 +246,63 @@ void _dispatchChartData({
   }
 }
 
+Map<String, dynamic>? _buildSetupBox({
+  required TradeSetupModel? tradeSetup,
+  required bool showSetup,
+}) {
+  if (!showSetup || tradeSetup == null || tradeSetup.entryPrice <= 0) {
+    return null;
+  }
+  final tp1 = tradeSetup.takeProfit1 > 0
+      ? tradeSetup.takeProfit1
+      : tradeSetup.entryPrice;
+  final tp2 = tradeSetup.takeProfit2 > 0 ? tradeSetup.takeProfit2 : tp1;
+  final rewardPips = tradeSetup.takeProfit2 > 0
+      ? tradeSetup.rewardTp2Pips
+      : tradeSetup.rewardTp1Pips;
+  return {
+    'action': tradeSetup.action,
+    'entry': tradeSetup.entryPrice,
+    'sl': tradeSetup.stopLoss,
+    'tp1': tp1,
+    'tp2': tp2,
+    'riskPips': tradeSetup.riskPips,
+    'rewardPips': rewardPips,
+  };
+}
+
 String _buildZoneSignature({
   required TechnicalIndicatorsModel? indicators,
   required TradeSetupModel? tradeSetup,
+  required bool showStructure,
   required bool showSmcObFvg,
   required bool showSnrFlip,
   required bool showOteLiq,
   required bool showEmaVwap,
   required bool showSetup,
+  required bool isLightTheme,
 }) {
   final indPart = indicators == null
       ? 'noind'
       : '${indicators.smcEvent}|${indicators.smcBreakLevel}|'
-          '${indicators.bullishObs.map((z) => '${z.low}:${z.high}').join(',')}|'
-          '${indicators.bearishObs.map((z) => '${z.low}:${z.high}').join(',')}|'
-          '${indicators.bullishFvgs.map((z) => '${z.low}:${z.high}').join(',')}|'
-          '${indicators.bearishFvgs.map((z) => '${z.low}:${z.high}').join(',')}|'
-          '${indicators.demandZones.map((z) => '${z.low}:${z.high}').join(',')}|'
-          '${indicators.supplyZones.map((z) => '${z.low}:${z.high}').join(',')}|'
+          '${indicators.smcEvents.map((e) => '${e.type}:${e.fromTs}:${e.toTs}:${e.price}').join(',')}|'
+          '${indicators.liquidityBrackets.map((b) => '${b.type}:${b.fromTs}:${b.toTs}:${b.price}').join(',')}|'
+          '${indicators.bullishObs.map((z) => '${z.low}:${z.high}:${z.startTs}').join(',')}|'
+          '${indicators.bearishObs.map((z) => '${z.low}:${z.high}:${z.startTs}').join(',')}|'
+          '${indicators.bullishFvgs.map((z) => '${z.low}:${z.high}:${z.startTs}').join(',')}|'
+          '${indicators.bearishFvgs.map((z) => '${z.low}:${z.high}:${z.startTs}').join(',')}|'
+          '${indicators.demandZones.map((z) => '${z.low}:${z.high}:${z.startTs}').join(',')}|'
+          '${indicators.supplyZones.map((z) => '${z.low}:${z.high}:${z.startTs}').join(',')}|'
           '${indicators.bullishOte?.low}:${indicators.bullishOte?.high}|'
           '${indicators.bearishOte?.low}:${indicators.bearishOte?.high}|'
-          '${indicators.bslPools.take(2).join(',')}|'
-          '${indicators.sslPools.take(2).join(',')}|'
-          '${indicators.vwap}|'
-          '${indicators.supportLevels.take(2).join(',')}|'
-          '${indicators.resistanceLevels.take(2).join(',')}';
+          '${indicators.vwap}';
 
   final setupPart = (tradeSetup == null || tradeSetup.entryPrice <= 0)
       ? 'nosetup'
       : '${tradeSetup.action}|${tradeSetup.entryPrice}|${tradeSetup.stopLoss}|'
           '${tradeSetup.takeProfit1}|${tradeSetup.takeProfit2}';
 
-  return '$showSmcObFvg|$showSnrFlip|$showOteLiq|$showEmaVwap|$showSetup|$indPart|$setupPart';
+  return '$isLightTheme|$showStructure|$showSmcObFvg|$showSnrFlip|$showOteLiq|$showEmaVwap|$showSetup|$indPart|$setupPart';
 }
 
 List<Map<String, dynamic>> _computeEmaSeries(
@@ -282,258 +325,182 @@ List<Map<String, dynamic>> _computeEmaSeries(
 }
 
 void _populateOverlays({
+  required List<Map<String, dynamic>> brackets,
   required List<Map<String, dynamic>> zones,
   required List<Map<String, dynamic>> priceLines,
+  required int defaultZoneStart,
   required TechnicalIndicatorsModel? indicators,
   required TradeSetupModel? tradeSetup,
+  required bool showStructure,
   required bool showSmcObFvg,
   required bool showSnrFlip,
   required bool showOteLiq,
   required bool showEmaVwap,
   required bool showSetup,
 }) {
+  int resolveStart(int? rawTs) =>
+      (rawTs != null && rawTs > 0) ? rawTs + _wibOffsetSeconds : defaultZoneStart;
+
   if (indicators != null) {
-    // 1. Fib OTE & Liquidity Pools & BOS/CHoCH
+    // 1. Chronological Market Structure Brackets (BOS, MSS, IDM)
+    if (showStructure) {
+      for (final ev in indicators.smcEvents) {
+        brackets.add({
+          'label': ev.type,
+          'bias': ev.bias,
+          'price': ev.price,
+          'fromTime': ev.fromTs + _wibOffsetSeconds,
+          'toTime': ev.toTs + _wibOffsetSeconds,
+          'side': ev.side,
+          'extendRight': false,
+        });
+      }
+    }
+
+    // 2. Time-Anchored Liquidity Brackets (EQL, EQH, BUY SIDE LIQUIDITY, SELL SIDE LIQUIDITY) + OTE
     if (showOteLiq) {
-      if (indicators.bullishOte != null) {
+      for (final lb in indicators.liquidityBrackets) {
+        brackets.add({
+          'label': lb.type,
+          'bias': lb.bias,
+          'price': lb.price,
+          'fromTime': lb.fromTs + _wibOffsetSeconds,
+          'toTime': lb.toTs + _wibOffsetSeconds,
+          'side': lb.side,
+          'extendRight': lb.extendRight,
+        });
+      }
+
+      final ChartZoneItem? alignedOte =
+          indicators.trendDirection == 'BEARISH' && indicators.bearishOte != null
+              ? indicators.bearishOte
+              : indicators.bullishOte;
+      if (alignedOte != null) {
         zones.add({
-          'low': indicators.bullishOte!.low,
-          'high': indicators.bullishOte!.high,
+          'low': alignedOte.low,
+          'high': alignedOte.high,
           'label': 'FIB OTE 0.618–0.786',
-          'fillColor': 'rgba(243, 201, 120, 0.14)',
-          'borderColor': 'rgba(243, 201, 120, 0.72)',
-          'textColor': '#F3C978',
+          'kind': 'OTE',
+          'startTime': resolveStart(alignedOte.startTs),
           'dashed': true,
-          'rightHalfOnly': false,
-        });
-      }
-      if (indicators.bearishOte != null) {
-        zones.add({
-          'low': indicators.bearishOte!.low,
-          'high': indicators.bearishOte!.high,
-          'label': 'BEAR OTE 0.618–0.786',
-          'fillColor': 'rgba(245, 158, 11, 0.12)',
-          'borderColor': 'rgba(245, 158, 11, 0.65)',
-          'textColor': '#FBBF24',
-          'dashed': true,
-          'rightHalfOnly': false,
-        });
-      }
-      for (final bsl in indicators.bslPools.take(2)) {
-        priceLines.add({
-          'price': bsl,
-          'title': 'BSL \$\$\$',
-          'color': 'rgba(251, 113, 133, 0.85)',
-          'lineWidth': 1,
-          'lineStyle': 1, // Dotted
-        });
-      }
-      for (final ssl in indicators.sslPools.take(2)) {
-        priceLines.add({
-          'price': ssl,
-          'title': 'SSL \$\$\$',
-          'color': 'rgba(52, 211, 153, 0.85)',
-          'lineWidth': 1,
-          'lineStyle': 1, // Dotted
-        });
-      }
-      if (indicators.smcBreakLevel != null &&
-          indicators.smcBreakLevel! > 0 &&
-          indicators.smcEvent != 'CONSOLIDATION') {
-        priceLines.add({
-          'price': indicators.smcBreakLevel!,
-          'title': indicators.smcEvent,
-          'color': indicators.smcBias == 'BULLISH'
-              ? 'rgba(52, 211, 153, 0.90)'
-              : 'rgba(251, 113, 133, 0.90)',
-          'lineWidth': 1,
-          'lineStyle': 2, // Dashed
         });
       }
     }
 
-    // 2. SNR / Flip RBS & SBR
-    if (showSnrFlip) {
-      if (indicators.demandZones.isNotEmpty || indicators.supplyZones.isNotEmpty) {
-        for (final z in indicators.demandZones.take(2)) {
-          final bool isFlip = z.zoneType.toUpperCase().contains('RBS');
-          zones.add({
-            'low': z.low,
-            'high': z.high,
-            'label': '${isFlip ? 'FLIP RBS' : 'SNR DEMAND'} (${z.touches}x)',
-            'fillColor': 'rgba(56, 189, 248, 0.12)',
-            'borderColor': 'rgba(56, 189, 248, 0.62)',
-            'textColor': '#38BDF8',
-            'dashed': false,
-            'rightHalfOnly': false,
-          });
-        }
-        for (final z in indicators.supplyZones.take(2)) {
-          final bool isFlip = z.zoneType.toUpperCase().contains('SBR');
-          zones.add({
-            'low': z.low,
-            'high': z.high,
-            'label': '${isFlip ? 'FLIP SBR' : 'SNR SUPPLY'} (${z.touches}x)',
-            'fillColor': 'rgba(251, 146, 60, 0.12)',
-            'borderColor': 'rgba(251, 146, 60, 0.62)',
-            'textColor': '#FB923C',
-            'dashed': false,
-            'rightHalfOnly': false,
-          });
-        }
-      } else {
-        for (var i = 0; i < min(2, indicators.supportLevels.length); i++) {
-          priceLines.add({
-            'price': indicators.supportLevels[i],
-            'title': 'S${i + 1}',
-            'color': 'rgba(56, 189, 248, 0.70)',
-            'lineWidth': 1,
-            'lineStyle': 2,
-          });
-        }
-        for (var i = 0; i < min(2, indicators.resistanceLevels.length); i++) {
-          priceLines.add({
-            'price': indicators.resistanceLevels[i],
-            'title': 'R${i + 1}',
-            'color': 'rgba(251, 146, 60, 0.70)',
-            'lineWidth': 1,
-            'lineStyle': 2,
-          });
-        }
-      }
-    }
-
-    // 3. SMC Fair Value Gaps & Order Blocks
+    // 3. Time-Anchored Institutional Order Blocks & Fair Value Gaps
     if (showSmcObFvg) {
-      for (final fvg in indicators.bullishFvgs.take(2)) {
-        zones.add({
-          'low': fvg.low,
-          'high': fvg.high,
-          'label': 'BULL FVG',
-          'fillColor': 'rgba(34, 211, 238, 0.15)',
-          'borderColor': 'rgba(34, 211, 238, 0.80)',
-          'textColor': '#22D3EE',
-          'dashed': true,
-          'rightHalfOnly': false,
-        });
-      }
-      for (final fvg in indicators.bearishFvgs.take(2)) {
-        zones.add({
-          'low': fvg.low,
-          'high': fvg.high,
-          'label': 'BEAR FVG',
-          'fillColor': 'rgba(232, 121, 249, 0.15)',
-          'borderColor': 'rgba(232, 121, 249, 0.80)',
-          'textColor': '#E879F9',
-          'dashed': true,
-          'rightHalfOnly': false,
-        });
-      }
       for (final ob in indicators.bullishObs.take(2)) {
         zones.add({
           'low': ob.low,
           'high': ob.high,
-          'label': 'BULL OB',
-          'fillColor': 'rgba(52, 211, 153, 0.20)',
-          'borderColor': 'rgba(52, 211, 153, 0.92)',
-          'textColor': '#34D399',
+          'label': 'ORDER BLOCK',
+          'kind': 'OB_BULL',
+          'startTime': resolveStart(ob.startTs),
           'dashed': false,
-          'rightHalfOnly': false,
         });
       }
-      for (final ob in indicators.bearishObs.take(2)) {
+      for (final ob in indicators.bearishObs.take(1)) {
         zones.add({
           'low': ob.low,
           'high': ob.high,
-          'label': 'BEAR OB',
-          'fillColor': 'rgba(244, 63, 94, 0.20)',
-          'borderColor': 'rgba(244, 63, 94, 0.92)',
-          'textColor': '#FB7185',
+          'label': 'ORDER BLOCK',
+          'kind': 'OB_BEAR',
+          'startTime': resolveStart(ob.startTs),
           'dashed': false,
-          'rightHalfOnly': false,
+        });
+      }
+      for (final fvg in indicators.bullishFvgs.take(1)) {
+        zones.add({
+          'low': fvg.low,
+          'high': fvg.high,
+          'label': 'FVG BULL',
+          'kind': 'FVG_BULL',
+          'startTime': resolveStart(fvg.startTs),
+          'dashed': true,
+        });
+      }
+      for (final fvg in indicators.bearishFvgs.take(1)) {
+        zones.add({
+          'low': fvg.low,
+          'high': fvg.high,
+          'label': 'FVG BEAR',
+          'kind': 'FVG_BEAR',
+          'startTime': resolveStart(fvg.startTs),
+          'dashed': true,
         });
       }
     }
 
-    // 4. Session VWAP line
+    // 4. Optional SNR / Flip RBS & SBR Zones
+    if (showSnrFlip) {
+      for (final z in indicators.demandZones.take(2)) {
+        final bool isFlip = z.zoneType.toUpperCase().contains('RBS');
+        zones.add({
+          'low': z.low,
+          'high': z.high,
+          'label': '${isFlip ? 'FLIP RBS' : 'DEMAND'} (${z.touches}x)',
+          'kind': 'SNR_DEMAND',
+          'startTime': resolveStart(z.startTs),
+          'dashed': false,
+        });
+      }
+      for (final z in indicators.supplyZones.take(2)) {
+        final bool isFlip = z.zoneType.toUpperCase().contains('SBR');
+        zones.add({
+          'low': z.low,
+          'high': z.high,
+          'label': '${isFlip ? 'FLIP SBR' : 'SUPPLY'} (${z.touches}x)',
+          'kind': 'SNR_SUPPLY',
+          'startTime': resolveStart(z.startTs),
+          'dashed': false,
+        });
+      }
+    }
+
+    // 5. Optional Session VWAP
     if (showEmaVwap && indicators.vwap != null && indicators.vwap! > 0) {
       priceLines.add({
         'price': indicators.vwap!,
         'title': 'VWAP',
-        'color': 'rgba(192, 132, 252, 0.85)',
+        'color': '#A855F7',
         'lineWidth': 1,
-        'lineStyle': 1, // Dotted
+        'lineStyle': 1,
+        'lineVisible': true,
       });
     }
   }
 
-  // 5. TradingView Risk/Reward Position Boxes & Entry / SL / TP1 / TP2
+  // 6. Clean Right-Axis Price Tags for Setup AI (no noisy full-width chart lines)
   if (showSetup && tradeSetup != null && tradeSetup.entryPrice > 0) {
-    final entry = tradeSetup.entryPrice;
-    final sl = tradeSetup.stopLoss;
-    final tp1 = tradeSetup.takeProfit1;
-    final tp2 = tradeSetup.takeProfit2 > 0 ? tradeSetup.takeProfit2 : tp1;
-
-    if (sl > 0) {
-      zones.add({
-        'low': min(entry, sl),
-        'high': max(entry, sl),
-        'label': 'RISK -${tradeSetup.riskPips.toStringAsFixed(0)}p',
-        'fillColor': 'rgba(244, 63, 94, 0.16)',
-        'borderColor': 'rgba(244, 63, 94, 0.65)',
-        'textColor': '#FB7185',
-        'dashed': false,
-        'rightHalfOnly': true,
-      });
+    final tpTarget = tradeSetup.takeProfit2 > 0
+        ? tradeSetup.takeProfit2
+        : tradeSetup.takeProfit1;
+    if (tpTarget > 0) {
       priceLines.add({
-        'price': sl,
-        'title': 'SL -${tradeSetup.riskPips.toStringAsFixed(0)}p',
-        'color': '#F43F5E',
-        'lineWidth': 2,
-        'lineStyle': 0, // Solid
+        'price': tpTarget,
+        'title': '',
+        'color': '#06B6D4',
+        'axisLabelColor': '#06B6D4',
+        'axisLabelTextColor': '#FFFFFF',
+        'lineVisible': false,
       });
     }
-
-    if (tp2 > 0) {
-      final double rewardPips = tradeSetup.takeProfit2 > 0
-          ? tradeSetup.rewardTp2Pips
-          : tradeSetup.rewardTp1Pips;
-      zones.add({
-        'low': min(entry, tp2),
-        'high': max(entry, tp2),
-        'label': 'REWARD +${rewardPips.toStringAsFixed(0)}p',
-        'fillColor': 'rgba(34, 197, 94, 0.14)',
-        'borderColor': 'rgba(34, 197, 94, 0.60)',
-        'textColor': '#34D399',
-        'dashed': false,
-        'rightHalfOnly': true,
-      });
-    }
-
     priceLines.add({
-      'price': entry,
-      'title': 'ENTRY ${tradeSetup.action}',
-      'color': '#F3C978',
-      'lineWidth': 2,
-      'lineStyle': 0, // Solid
+      'price': tradeSetup.entryPrice,
+      'title': '',
+      'color': '#475569',
+      'axisLabelColor': '#475569',
+      'axisLabelTextColor': '#FFFFFF',
+      'lineVisible': false,
     });
-
-    if (tp1 > 0) {
+    if (tradeSetup.stopLoss > 0) {
       priceLines.add({
-        'price': tp1,
-        'title': 'TP1 +${tradeSetup.rewardTp1Pips.toStringAsFixed(0)}p',
-        'color': '#34D399',
-        'lineWidth': 1,
-        'lineStyle': 2, // Dashed
-      });
-    }
-    if (tradeSetup.takeProfit2 > 0) {
-      priceLines.add({
-        'price': tradeSetup.takeProfit2,
-        'title': 'TP2 +${tradeSetup.rewardTp2Pips.toStringAsFixed(0)}p',
-        'color': '#10B981',
-        'lineWidth': 1,
-        'lineStyle': 2, // Dashed
+        'price': tradeSetup.stopLoss,
+        'title': '',
+        'color': '#0F172A',
+        'axisLabelColor': '#0F172A',
+        'axisLabelTextColor': '#FFFFFF',
+        'lineVisible': false,
       });
     }
   }
@@ -585,13 +552,13 @@ String _buildLightweightHtml() {
     left: 10px;
     z-index: 6;
     pointer-events: none;
-    padding: 4px 8px;
+    padding: 3.5px 8px;
     border-radius: 7px;
-    background: rgba(15, 23, 42, 0.78);
+    background: rgba(15, 23, 42, 0.72);
     border: 1px solid rgba(255, 255, 255, 0.08);
     backdrop-filter: blur(6px);
     color: #CBD5E1;
-    font-size: 10.5px;
+    font-size: 10px;
     font-weight: 600;
     line-height: 1.35;
     max-width: calc(100vw - 88px);
@@ -606,16 +573,13 @@ String _buildLightweightHtml() {
     z-index: 8;
     padding: 4px 9px;
     border-radius: 7px;
-    background: rgba(19, 23, 34, 0.88);
+    background: rgba(19, 23, 34, 0.86);
     border: 1px solid rgba(243, 201, 120, 0.35);
     color: #F3C978;
     font-size: 10px;
     font-weight: 700;
     cursor: pointer;
     letter-spacing: 0.2px;
-  }
-  #reset-btn:hover {
-    background: rgba(243, 201, 120, 0.16);
   }
 </style>
 </head>
@@ -635,11 +599,14 @@ String _buildLightweightHtml() {
   var ema9Series = null;
   var ema21Series = null;
   var activePriceLines = [];
+  var activeBrackets = [];
   var activeZones = [];
+  var activeSetupBox = null;
   var currentBars = [];
   var currentTf = '15m';
+  var currentTheme = 'dark';
   var rafPending = false;
-  var lastRefY = '';
+  var lastRefSig = '';
 
   window.addEventListener('message', function(ev) {
     var payload = ev.data;
@@ -672,6 +639,75 @@ String _buildLightweightHtml() {
     return dd + ' ' + mm + ' ' + hh + ':' + mi + ' WIB';
   }
 
+  function applyChartTheme(theme) {
+    currentTheme = theme === 'light' ? 'light' : 'dark';
+    var isLight = currentTheme === 'light';
+    var wrap = document.getElementById('chart-wrap');
+    var hud = document.getElementById('ohlc-hud');
+    var btn = document.getElementById('reset-btn');
+    if (wrap) wrap.style.background = isLight ? '#FFFFFF' : '#131722';
+    document.body.style.background = isLight ? '#FFFFFF' : '#131722';
+
+    if (hud) {
+      hud.style.background = isLight ? 'rgba(255, 255, 255, 0.88)' : 'rgba(15, 23, 42, 0.74)';
+      hud.style.borderColor = isLight ? 'rgba(15, 23, 42, 0.12)' : 'rgba(255, 255, 255, 0.08)';
+      hud.style.color = isLight ? '#334155' : '#CBD5E1';
+    }
+    if (btn) {
+      btn.style.background = isLight ? 'rgba(241, 245, 249, 0.94)' : 'rgba(19, 23, 34, 0.86)';
+      btn.style.borderColor = isLight ? 'rgba(37, 99, 235, 0.35)' : 'rgba(243, 201, 120, 0.35)';
+      btn.style.color = isLight ? '#1D4ED8' : '#F3C978';
+    }
+    if (!chart || !candleSeries) return;
+
+    chart.applyOptions({
+      layout: {
+        background: { type: 'solid', color: isLight ? '#FFFFFF' : '#131722' },
+        textColor: isLight ? '#475569' : '#94A3B8',
+      },
+      grid: {
+        vertLines: { color: isLight ? 'rgba(15, 23, 42, 0.03)' : 'rgba(255, 255, 255, 0.03)' },
+        horzLines: { color: isLight ? 'rgba(15, 23, 42, 0.035)' : 'rgba(255, 255, 255, 0.04)' },
+      },
+      crosshair: {
+        vertLine: {
+          color: isLight ? 'rgba(37, 99, 235, 0.45)' : 'rgba(243, 201, 120, 0.45)',
+          labelBackgroundColor: isLight ? '#1E293B' : '#1E293B',
+        },
+        horzLine: {
+          color: isLight ? 'rgba(37, 99, 235, 0.45)' : 'rgba(243, 201, 120, 0.45)',
+          labelBackgroundColor: isLight ? '#1E293B' : '#1E293B',
+        },
+      },
+      rightPriceScale: {
+        borderColor: isLight ? 'rgba(15, 23, 42, 0.12)' : 'rgba(255, 255, 255, 0.10)',
+      },
+      timeScale: {
+        borderColor: isLight ? 'rgba(15, 23, 42, 0.12)' : 'rgba(255, 255, 255, 0.10)',
+      },
+    });
+
+    if (isLight) {
+      candleSeries.applyOptions({
+        upColor: '#2563EB',
+        downColor: '#CBD5E1',
+        borderVisible: true,
+        borderUpColor: '#1E3A8A',
+        borderDownColor: '#475569',
+        wickUpColor: '#1E3A8A',
+        wickDownColor: '#475569',
+      });
+    } else {
+      candleSeries.applyOptions({
+        upColor: '#22C55E',
+        downColor: '#EF4444',
+        borderVisible: false,
+        wickUpColor: '#22C55E',
+        wickDownColor: '#EF4444',
+      });
+    }
+  }
+
   function updateHud(bar) {
     var hud = document.getElementById('ohlc-hud');
     if (!hud) return;
@@ -679,30 +715,37 @@ String _buildLightweightHtml() {
       if (currentBars.length === 0) return;
       bar = currentBars[currentBars.length - 1];
     }
+    var isLight = currentTheme === 'light';
     var diff = bar.close - bar.open;
-    var color = diff >= 0 ? '#22C55E' : '#EF4444';
-    var sign = diff >= 0 ? '+' : '';
+    var upCol = isLight ? '#2563EB' : '#22C55E';
+    var dnCol = isLight ? '#475569' : '#EF4444';
+    var closeCol = diff >= 0 ? upCol : dnCol;
+    var valCol = isLight ? '#0F172A' : '#F8FAFC';
+    var symCol = isLight ? '#1D4ED8' : '#F3C978';
+    var metaCol = isLight ? '#64748B' : '#94A3B8';
     hud.innerHTML =
-      '<span style="color:#F3C978;font-weight:800;">XAUUSD</span> ' +
-      '<span style="color:#94A3B8;">' + formatWibTime(bar.time) + '</span> ' +
-      'O:<span style="color:#F8FAFC;">' + bar.open.toFixed(2) + '</span> ' +
-      'H:<span style="color:#F8FAFC;">' + bar.high.toFixed(2) + '</span> ' +
-      'L:<span style="color:#F8FAFC;">' + bar.low.toFixed(2) + '</span> ' +
-      'C:<span style="color:' + color + ';font-weight:800;">' + bar.close.toFixed(2) + '</span> ' +
-      '<span style="color:' + color + ';">(' + sign + diff.toFixed(2) + ')</span>';
+      '<span style="color:' + symCol + ';font-weight:800;">XAUUSD</span> ' +
+      '<span style="color:' + metaCol + ';">' + formatWibTime(bar.time) + '</span> ' +
+      'O:<span style="color:' + valCol + ';">' + bar.open.toFixed(2) + '</span> ' +
+      'H:<span style="color:' + valCol + ';">' + bar.high.toFixed(2) + '</span> ' +
+      'L:<span style="color:' + valCol + ';">' + bar.low.toFixed(2) + '</span> ' +
+      'C:<span style="color:' + closeCol + ';font-weight:800;">' + bar.close.toFixed(2) + '</span>';
   }
 
   function resetView() {
     if (!chart || currentBars.length === 0) return;
     try {
       chart.priceScale('right').applyOptions({ autoScale: true });
-      if (currentBars.length > 55) {
+      if (currentBars.length > 62) {
         chart.timeScale().setVisibleLogicalRange({
-          from: currentBars.length - 55,
-          to: currentBars.length + 6
+          from: currentBars.length - 62,
+          to: currentBars.length + 9
         });
       } else {
-        chart.timeScale().fitContent();
+        chart.timeScale().setVisibleLogicalRange({
+          from: 0,
+          to: currentBars.length + 9
+        });
       }
       scheduleOverlayDraw();
     } catch (_) {}
@@ -717,15 +760,70 @@ String _buildLightweightHtml() {
     });
   }
 
-  function drawRoundedRect(ctx, x, y, w, h, r) {
-    var radius = Math.min(r, w / 2, h / 2);
-    ctx.beginPath();
-    ctx.moveTo(x + radius, y);
-    ctx.arcTo(x + w, y, x + w, y + h, radius);
-    ctx.arcTo(x + w, y + h, x, y + h, radius);
-    ctx.arcTo(x, y + h, x, y, radius);
-    ctx.arcTo(x, y, x + w, y, radius);
-    ctx.closePath();
+  function findBarIndex(wibTime) {
+    var n = currentBars.length;
+    if (n === 0) return 0;
+    if (wibTime <= currentBars[0].time) return 0;
+    if (wibTime >= currentBars[n - 1].time) return n - 1;
+    var lo = 0, hi = n - 1;
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1;
+      var mt = currentBars[mid].time;
+      if (mt === wibTime) return mid;
+      if (mt < wibTime) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    if (lo >= n) return n - 1;
+    var prev = Math.max(0, lo - 1);
+    return (Math.abs(currentBars[lo].time - wibTime) < Math.abs(currentBars[prev].time - wibTime)) ? lo : prev;
+  }
+
+  function xForBarIndex(idx) {
+    if (!chart) return null;
+    try {
+      var x = chart.timeScale().logicalToCoordinate(idx);
+      return (x !== null && isFinite(x)) ? x : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function resolveZoneColors(kind, isLight) {
+    switch (kind) {
+      case 'OB_BULL':
+        return isLight
+          ? { fill: 'rgba(59, 130, 246, 0.22)', border: 'rgba(37, 99, 235, 0.45)', text: '#0F172A' }
+          : { fill: 'rgba(59, 130, 246, 0.22)', border: 'rgba(96, 165, 250, 0.60)', text: '#DBEAFE' };
+      case 'OB_BEAR':
+        return isLight
+          ? { fill: 'rgba(244, 63, 94, 0.16)', border: 'rgba(225, 29, 72, 0.45)', text: '#881337' }
+          : { fill: 'rgba(244, 63, 94, 0.18)', border: 'rgba(251, 113, 133, 0.65)', text: '#FFE4E6' };
+      case 'FVG_BULL':
+        return isLight
+          ? { fill: 'rgba(14, 165, 233, 0.12)', border: 'rgba(2, 132, 199, 0.55)', text: '#0369A1' }
+          : { fill: 'rgba(34, 211, 238, 0.13)', border: 'rgba(34, 211, 238, 0.72)', text: '#A5F3FC' };
+      case 'FVG_BEAR':
+        return isLight
+          ? { fill: 'rgba(192, 38, 211, 0.10)', border: 'rgba(192, 38, 211, 0.50)', text: '#86198F' }
+          : { fill: 'rgba(232, 121, 249, 0.13)', border: 'rgba(232, 121, 249, 0.72)', text: '#F5D0FE' };
+      case 'SNR_DEMAND':
+        return isLight
+          ? { fill: 'rgba(16, 185, 129, 0.12)', border: 'rgba(5, 150, 105, 0.50)', text: '#065F46' }
+          : { fill: 'rgba(56, 189, 248, 0.12)', border: 'rgba(56, 189, 248, 0.58)', text: '#BAE6FD' };
+      case 'SNR_SUPPLY':
+        return isLight
+          ? { fill: 'rgba(249, 115, 22, 0.12)', border: 'rgba(234, 88, 12, 0.50)', text: '#9A3412' }
+          : { fill: 'rgba(251, 146, 60, 0.12)', border: 'rgba(251, 146, 60, 0.58)', text: '#FED7AA' };
+      case 'OTE':
+      default:
+        return isLight
+          ? { fill: 'rgba(245, 158, 11, 0.10)', border: 'rgba(217, 119, 6, 0.50)', text: '#92400E' }
+          : { fill: 'rgba(243, 201, 120, 0.11)', border: 'rgba(243, 201, 120, 0.58)', text: '#FDE68A' };
+    }
+  }
+
+  function boxesOverlap(a, b) {
+    return !(a.x2 < b.x1 || a.x1 > b.x2 || a.y2 < b.y1 || a.y1 > b.y2);
   }
 
   function drawZonesOverlay() {
@@ -749,8 +847,9 @@ String _buildLightweightHtml() {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    if (!activeZones || activeZones.length === 0 || currentBars.length === 0) return;
+    if (currentBars.length === 0) return;
 
+    var isLight = currentTheme === 'light';
     var rightAxisW = 64;
     var bottomAxisH = 26;
     try { rightAxisW = chart.priceScale('right').width() || 64; } catch (_) {}
@@ -764,7 +863,11 @@ String _buildLightweightHtml() {
     ctx.rect(0, 0, plotW, plotH);
     ctx.clip();
 
-    var usedLabelTops = [];
+    // LAYER 1: Time-Anchored Rectangular Zones (ORDER BLOCK, FVG, SNR, OTE)
+    var xEndDefault = xForBarIndex(currentBars.length + 2);
+    if (xEndDefault === null) xEndDefault = plotW;
+    xEndDefault = Math.min(plotW, xEndDefault);
+
     for (var i = 0; i < activeZones.length; i++) {
       var z = activeZones[i];
       var yHigh = candleSeries.priceToCoordinate(z.high);
@@ -774,76 +877,206 @@ String _buildLightweightHtml() {
 
       var rawTop = Math.min(yHigh, yLow);
       var rawBot = Math.max(yHigh, yLow);
-      if (rawBot - rawTop < 3) {
-        var mid = (rawTop + rawBot) * 0.5;
-        rawTop = mid - 1.5;
-        rawBot = mid + 1.5;
+      if (rawBot - rawTop < 10) {
+        var midY = (rawTop + rawBot) * 0.5;
+        rawTop = midY - 5;
+        rawBot = midY + 5;
       }
 
       var top = Math.max(-1, Math.min(plotH + 1, rawTop));
       var bot = Math.max(-1, Math.min(plotH + 1, rawBot));
-      var boxH = Math.max(2, bot - top);
+      var boxH = Math.max(4, bot - top);
 
-      var x0 = z.rightHalfOnly ? Math.round(plotW * 0.55) : 0;
-      var x1 = plotW;
+      var startIdx = findBarIndex(z.startTime || currentBars[0].time);
+      var xStartRaw = xForBarIndex(startIdx);
+      if (xStartRaw === null) {
+        xStartRaw = z.startTime < currentBars[0].time ? 0 : plotW * 0.35;
+      }
+      var x0 = Math.max(-2, Math.min(plotW - 24, xStartRaw));
+      var x1 = Math.max(x0 + 36, xEndDefault);
       var boxW = Math.max(12, x1 - x0);
 
-      // Shaded zone rectangle
-      ctx.fillStyle = z.fillColor || 'rgba(56,189,248,0.14)';
+      var pal = resolveZoneColors(z.kind, isLight);
+      ctx.fillStyle = pal.fill;
       ctx.fillRect(x0, top, boxW, boxH);
 
-      // Left anchor vertical accent
-      ctx.fillStyle = z.borderColor || '#38BDF8';
-      ctx.fillRect(x0, top, 2.5, boxH);
-
-      // Top & bottom border lines
-      ctx.save();
-      ctx.strokeStyle = z.borderColor || 'rgba(56,189,248,0.75)';
-      ctx.lineWidth = 1;
-      if (z.dashed) ctx.setLineDash([4, 3]);
-      ctx.beginPath();
-      ctx.moveTo(x0, top + 0.5);
-      ctx.lineTo(x1, top + 0.5);
-      ctx.moveTo(x0, bot - 0.5);
-      ctx.lineTo(x1, bot - 0.5);
-      ctx.stroke();
-      ctx.restore();
-
-      // Label pill with collision nudging
-      var labelText = String(z.label || '');
-      if (labelText.length > 0 && rawBot >= 4 && rawTop <= plotH - 4) {
-        ctx.font = '700 9.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-        var tw = ctx.measureText(labelText).width;
-        var padX = 5;
-        var pillW = Math.min(boxW - 8, tw + padX * 2);
-        var pillH = 14;
-        var pillX = z.rightHalfOnly ? (x0 + 6) : 8;
-        var pillY = Math.max(28, Math.min(plotH - pillH - 2, top + 2));
-
-        for (var k = 0; k < usedLabelTops.length; k++) {
-          if (Math.abs(pillY - usedLabelTops[k]) < 15) {
-            var alt = usedLabelTops[k] + 15;
-            if (alt + pillH <= plotH - 2) {
-              pillY = alt;
-            } else {
-              pillY = Math.max(28, usedLabelTops[k] - 15);
-            }
-          }
-        }
-        usedLabelTops.push(pillY);
-
-        drawRoundedRect(ctx, pillX, pillY, Math.max(20, pillW), pillH, 4);
-        ctx.fillStyle = 'rgba(12, 16, 28, 0.88)';
-        ctx.fill();
-        ctx.strokeStyle = z.borderColor || 'rgba(56,189,248,0.75)';
-        ctx.lineWidth = 0.8;
+      if (z.dashed) {
+        ctx.save();
+        ctx.strokeStyle = pal.border;
+        ctx.lineWidth = 0.9;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(x0, top + 0.5);
+        ctx.lineTo(x1, top + 0.5);
+        ctx.moveTo(x0, bot - 0.5);
+        ctx.lineTo(x1, bot - 0.5);
         ctx.stroke();
+        ctx.restore();
+      } else if (z.kind !== 'OB_BULL' && z.kind !== 'OB_BEAR') {
+        ctx.strokeStyle = pal.border;
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.moveTo(x0, top + 0.5);
+        ctx.lineTo(x1, top + 0.5);
+        ctx.moveTo(x0, bot - 0.5);
+        ctx.lineTo(x1, bot - 0.5);
+        ctx.stroke();
+      }
 
-        ctx.fillStyle = z.textColor || '#F8FAFC';
+      // Centered italic bold institutional label directly inside zone box (like screenshot)
+      var zText = String(z.label || '');
+      if (zText.length > 0 && boxW >= 42 && boxH >= 10) {
+        ctx.save();
+        ctx.font = 'italic 700 9.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        ctx.fillStyle = pal.text;
+        ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(labelText, pillX + padX, pillY + pillH * 0.5 + 0.5, Math.max(10, pillW - padX * 2));
+        var cx = Math.min(plotW - 24, Math.max(24, (x0 + x1) * 0.5));
+        var cy = (top + bot) * 0.5;
+        ctx.fillText(zText, cx, cy, Math.max(20, boxW - 10));
+        ctx.restore();
       }
     }
+
+    // LAYER 2: TradingView Long / Short Position Tool (Setup AI Box)
+    if (activeSetupBox) {
+      var sb = activeSetupBox;
+      var yEnt = candleSeries.priceToCoordinate(sb.entry);
+      var ySl = sb.sl > 0 ? candleSeries.priceToCoordinate(sb.sl) : null;
+      var yTp1 = sb.tp1 > 0 ? candleSeries.priceToCoordinate(sb.tp1) : null;
+      var yTp2 = sb.tp2 > 0 ? candleSeries.priceToCoordinate(sb.tp2) : null;
+
+      if (yEnt !== null && isFinite(yEnt)) {
+        var bx0 = xForBarIndex(Math.max(0, currentBars.length - 5));
+        var bx1 = xForBarIndex(currentBars.length + 7);
+        if (bx0 === null) bx0 = plotW * 0.62;
+        if (bx1 === null) bx1 = plotW;
+        bx1 = Math.min(plotW, bx1);
+        if (bx1 - bx0 < 54) bx0 = Math.max(8, bx1 - 54);
+        var bw = Math.max(28, bx1 - bx0);
+
+        // Reward Box (Entry -> TP2, with inner TP1 highlight)
+        if (yTp2 !== null && isFinite(yTp2)) {
+          var rwTop = Math.min(yEnt, yTp2);
+          var rwBot = Math.max(yEnt, yTp2);
+          ctx.fillStyle = isLight ? 'rgba(34, 211, 238, 0.25)' : 'rgba(34, 211, 238, 0.18)';
+          ctx.fillRect(bx0, rwTop, bw, Math.max(3, rwBot - rwTop));
+
+          if (yTp1 !== null && isFinite(yTp1) && Math.abs(yTp1 - yEnt) > 4) {
+            var tp1Top = Math.min(yEnt, yTp1);
+            var tp1Bot = Math.max(yEnt, yTp1);
+            ctx.fillStyle = isLight ? 'rgba(6, 182, 212, 0.16)' : 'rgba(6, 182, 212, 0.15)';
+            ctx.fillRect(bx0 + 6, tp1Top, Math.max(12, bw - 6), Math.max(2, tp1Bot - tp1Top));
+          }
+
+          // Diagonal dashed trajectory line from entry-left to target-right (exact TV tool look)
+          ctx.save();
+          ctx.strokeStyle = isLight ? 'rgba(14, 116, 144, 0.65)' : 'rgba(103, 232, 249, 0.70)';
+          ctx.lineWidth = 1.0;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(bx0, yEnt);
+          ctx.lineTo(bx1, yTp2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Risk Box (Entry -> SL)
+        if (ySl !== null && isFinite(ySl)) {
+          var rkTop = Math.min(yEnt, ySl);
+          var rkBot = Math.max(yEnt, ySl);
+          ctx.fillStyle = isLight ? 'rgba(148, 163, 184, 0.34)' : 'rgba(244, 63, 94, 0.20)';
+          ctx.fillRect(bx0, rkTop, bw, Math.max(3, rkBot - rkTop));
+        }
+
+        // Thin Entry divider line across Setup Box only
+        ctx.strokeStyle = isLight ? 'rgba(51, 65, 85, 0.55)' : 'rgba(243, 201, 120, 0.70)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(bx0, yEnt);
+        ctx.lineTo(bx1, yEnt);
+        ctx.stroke();
+      }
+    }
+
+    // LAYER 3: Clean Time-Anchored SMC & Liquidity Brackets (BOS, MSS, IDM, EQL, EQH, BSL, SSL)
+    var usedTextBoxes = [];
+    var lineColor = isLight ? '#334155' : 'rgba(203, 213, 225, 0.80)';
+    var textColor = isLight ? '#0F172A' : '#F1F5F9';
+    var haloColor = isLight ? 'rgba(255, 255, 255, 0.92)' : 'rgba(19, 23, 34, 0.90)';
+
+    for (var j = 0; j < activeBrackets.length; j++) {
+      var b = activeBrackets[j];
+      var yBr = candleSeries.priceToCoordinate(b.price);
+      if (yBr === null || !isFinite(yBr)) continue;
+      if (yBr < 12 || yBr > plotH - 12) continue;
+
+      var idx1 = findBarIndex(b.fromTime);
+      var idx2 = b.extendRight ? (currentBars.length + 2) : findBarIndex(b.toTime);
+      if (idx2 <= idx1) idx2 = idx1 + 2;
+
+      var xb1 = xForBarIndex(idx1);
+      var xb2 = xForBarIndex(idx2);
+      if (xb1 === null && xb2 === null) continue;
+      if (xb1 === null) xb1 = 0;
+      if (xb2 === null) xb2 = plotW;
+
+      var leftX = Math.max(0, Math.min(xb1, xb2));
+      var rightX = Math.min(plotW, Math.max(xb1, xb2));
+      if (rightX - leftX < 18) continue;
+
+      var tickDir = (b.side === 'below') ? -5 : 5;
+
+      // Crisp thin horizontal connector + end ticks pointing toward candle swing
+      ctx.save();
+      ctx.strokeStyle = lineColor;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(leftX, yBr);
+      ctx.lineTo(rightX, yBr);
+      ctx.moveTo(leftX, yBr);
+      ctx.lineTo(leftX, yBr + tickDir);
+      if (!b.extendRight) {
+        ctx.moveTo(rightX, yBr);
+        ctx.lineTo(rightX, yBr + tickDir);
+      }
+      ctx.stroke();
+
+      // Centered italic label with halo & simple collision skip
+      var bLabel = String(b.label || '');
+      ctx.font = 'italic 700 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      var tw = ctx.measureText(bLabel).width;
+      var cxMid = Math.max(tw * 0.5 + 4, Math.min(plotW - tw * 0.5 - 4, (leftX + rightX) * 0.5));
+      var ty = (b.side === 'below') ? (yBr + 9) : (yBr - 8);
+      ty = Math.max(10, Math.min(plotH - 8, ty));
+
+      var tbox = {
+        x1: cxMid - tw * 0.5 - 3,
+        x2: cxMid + tw * 0.5 + 3,
+        y1: ty - 6,
+        y2: ty + 6,
+      };
+      var collides = false;
+      for (var c = 0; c < usedTextBoxes.length; c++) {
+        if (boxesOverlap(tbox, usedTextBoxes[c])) {
+          collides = true;
+          break;
+        }
+      }
+      if (!collides) {
+        usedTextBoxes.push(tbox);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = 3.2;
+        ctx.strokeStyle = haloColor;
+        ctx.strokeText(bLabel, cxMid, ty);
+        ctx.fillStyle = textColor;
+        ctx.fillText(bLabel, cxMid, ty);
+      }
+      ctx.restore();
+    }
+
     ctx.restore();
   }
 
@@ -859,14 +1092,18 @@ String _buildLightweightHtml() {
       var l = lines[j];
       if (!l || typeof l.price !== 'number') continue;
       try {
-        var pl = candleSeries.createPriceLine({
+        var opts = {
           price: l.price,
           color: l.color || '#F3C978',
           lineWidth: l.lineWidth || 1,
           lineStyle: typeof l.lineStyle === 'number' ? l.lineStyle : 2,
+          lineVisible: l.lineVisible !== false,
           axisLabelVisible: true,
           title: l.title || '',
-        });
+        };
+        if (l.axisLabelColor) opts.axisLabelColor = l.axisLabelColor;
+        if (l.axisLabelTextColor) opts.axisLabelTextColor = l.axisLabelTextColor;
+        var pl = candleSeries.createPriceLine(opts);
         activePriceLines.push(pl);
       } catch (_) {}
     }
@@ -878,7 +1115,11 @@ String _buildLightweightHtml() {
       var isFirstDataOnChart = (currentBars.length === 0);
       currentTf = payload.timeframe || currentTf;
       currentBars = Array.isArray(payload.candles) ? payload.candles : [];
+      activeBrackets = Array.isArray(payload.brackets) ? payload.brackets : [];
       activeZones = Array.isArray(payload.zones) ? payload.zones : [];
+      activeSetupBox = payload.setupBox || null;
+
+      applyChartTheme(payload.theme || 'dark');
 
       candleSeries.setData(currentBars);
       if (ema9Series) {
@@ -928,30 +1169,22 @@ String _buildLightweightHtml() {
         fontSize: 11,
       },
       grid: {
-        vertLines: { color: 'rgba(255, 255, 255, 0.04)' },
-        horzLines: { color: 'rgba(255, 255, 255, 0.05)' },
+        vertLines: { color: 'rgba(255, 255, 255, 0.03)' },
+        horzLines: { color: 'rgba(255, 255, 255, 0.04)' },
       },
       crosshair: {
         mode: LightweightCharts.CrosshairMode.Normal,
-        vertLine: {
-          color: 'rgba(243, 201, 120, 0.45)',
-          labelBackgroundColor: '#1E293B',
-        },
-        horzLine: {
-          color: 'rgba(243, 201, 120, 0.45)',
-          labelBackgroundColor: '#1E293B',
-        },
       },
       rightPriceScale: {
         borderColor: 'rgba(255, 255, 255, 0.10)',
-        scaleMargins: { top: 0.10, bottom: 0.10 },
+        scaleMargins: { top: 0.12, bottom: 0.12 },
       },
       timeScale: {
         borderColor: 'rgba(255, 255, 255, 0.10)',
         timeVisible: true,
         secondsVisible: false,
-        rightOffset: 8,
-        barSpacing: 8,
+        rightOffset: 9,
+        barSpacing: 7.5,
         minBarSpacing: 3,
       },
       localization: {
@@ -1014,18 +1247,17 @@ String _buildLightweightHtml() {
     wrap.addEventListener('wheel', onInteract, { passive: true });
     wrap.addEventListener('touchmove', onInteract, { passive: true });
 
-    // Lightweight drift check for inertial deceleration or right-axis scaling
     setInterval(function() {
-      if (!candleSeries || currentBars.length === 0 || activeZones.length === 0) return;
-      var z0 = activeZones[0];
-      var yA = candleSeries.priceToCoordinate(z0.high);
-      var yB = candleSeries.priceToCoordinate(z0.low);
-      var sig = String(yA) + '|' + String(yB);
-      if (sig !== lastRefY) {
-        lastRefY = sig;
+      if (!candleSeries || currentBars.length === 0) return;
+      var refPrice = activeZones.length > 0 ? activeZones[0].high : (activeBrackets.length > 0 ? activeBrackets[0].price : currentBars[0].close);
+      var yA = candleSeries.priceToCoordinate(refPrice);
+      var xEnd = xForBarIndex(currentBars.length - 1);
+      var sig = String(yA) + '|' + String(xEnd);
+      if (sig !== lastRefSig) {
+        lastRefSig = sig;
         scheduleOverlayDraw();
       }
-    }, 220);
+    }, 180);
 
     var btn = document.getElementById('reset-btn');
     if (btn) btn.addEventListener('click', resetView);

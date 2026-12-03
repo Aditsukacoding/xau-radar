@@ -172,6 +172,21 @@ class TechnicalCalculator:
         }
 
     @staticmethod
+    def _to_unix_sec(ts: Any) -> int:
+        if isinstance(ts, datetime):
+            dt = ts if ts.tzinfo is not None else ts.replace(tzinfo=timezone.utc)
+            return int(dt.timestamp())
+        if isinstance(ts, str):
+            try:
+                dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return int(dt.timestamp())
+            except Exception:
+                return 0
+        return 0
+
+    @staticmethod
     def _calculate_ema(values: List[float], span: int) -> Optional[float]:
         if len(values) < span:
             return None
@@ -444,38 +459,39 @@ class TechnicalCalculator:
         win = 3
         band = max(1.60, min(3.20, atr_14 * 0.42))
 
-        # Collect structural swing highs, swing lows, and Flip levels (broken S->R or R->S)
-        raw_supply: List[Tuple[float, str]] = []
-        raw_demand: List[Tuple[float, str]] = []
+        # Collect structural swing highs, swing lows, and Flip levels (broken S->R or R->S) with origin timestamp
+        raw_supply: List[Tuple[float, str, int]] = []
+        raw_demand: List[Tuple[float, str, int]] = []
 
         for i in range(win, n - win):
             h = float(recent[i]["high"])
             l = float(recent[i]["low"])
+            ts_i = TechnicalCalculator._to_unix_sec(recent[i]["timestamp"])
             is_peak = all(h >= float(recent[j]["high"]) for j in range(i - win, i + win + 1) if j != i)
             is_valley = all(l <= float(recent[j]["low"]) for j in range(i - win, i + win + 1) if j != i)
 
             if is_peak:
                 if h > current_price + 1.00:
-                    raw_supply.append((round(h, 2), "SUPPLY"))
+                    raw_supply.append((round(h, 2), "SUPPLY", ts_i))
                 elif h < current_price - 1.00:
                     # Broken resistance -> Resistance Become Support (Flip RBS)
-                    raw_demand.append((round(h, 2), "FLIP_RBS"))
+                    raw_demand.append((round(h, 2), "FLIP_RBS", ts_i))
 
             if is_valley:
                 if l < current_price - 1.00:
-                    raw_demand.append((round(l, 2), "DEMAND"))
+                    raw_demand.append((round(l, 2), "DEMAND", ts_i))
                 elif l > current_price + 1.00:
                     # Broken support -> Support Become Resistance (Flip SBR)
-                    raw_supply.append((round(l, 2), "FLIP_SBR"))
+                    raw_supply.append((round(l, 2), "FLIP_SBR", ts_i))
 
         def build_proven_zones(
-            candidates: List[Tuple[float, str]],
+            candidates: List[Tuple[float, str, int]],
             is_supply: bool,
         ) -> List[Dict[str, Any]]:
             if not candidates:
                 return []
             ordered = sorted(candidates, key=lambda x: x[0], reverse=(not is_supply))
-            clusters: List[List[Tuple[float, str]]] = []
+            clusters: List[List[Tuple[float, str, int]]] = []
             for pt in ordered:
                 placed = False
                 for cl in clusters:
@@ -546,6 +562,7 @@ class TechnicalCalculator:
                     "zone_type": z_type,
                     "is_exhausted": is_exhausted,
                     "distance_pips": dist_pips,
+                    "start_ts": min(x[2] for x in cl),
                 })
 
             # Reward fresh/clean SNR & Flip zones (1-5 touches with rejections); penalize >= 7-touch liquidity traps
@@ -566,8 +583,9 @@ class TechnicalCalculator:
         candles: List[Dict[str, Any]],
         atr_14: float,
     ) -> Dict[str, Any]:
-        """Detects chronological Smart Money Concepts structure: HH/HL vs LH/LL, BOS, and CHoCH."""
-        recent = candles[-80:] if len(candles) > 80 else candles
+        """Detects chronological Smart Money Concepts structure: HH/HL vs LH/LL, BOS, MSS/CHoCH, and IDM brackets."""
+        recent_all = candles[-110:] if len(candles) > 110 else candles
+        recent = recent_all[-80:] if len(recent_all) > 80 else recent_all
         n = len(recent)
         if n < 12:
             return {
@@ -576,6 +594,7 @@ class TechnicalCalculator:
                 "last_swing_high": None,
                 "last_swing_low": None,
                 "break_level": None,
+                "events": [],
                 "summary": "Struktur SMC masih konsolidasi.",
             }
 
@@ -635,6 +654,134 @@ class TechnicalCalculator:
             else:
                 event, struct_bias, break_level = "BEARISH_CHOCH", "BEARISH", ref_sl
 
+        # Chronological BOS / MSS / IDM bracket walker across recent_all (up to 110 bars)
+        events_out: List[Dict[str, Any]] = []
+        n_all = len(recent_all)
+        all_sh: Dict[int, Tuple[int, float, int]] = {}
+        all_sl: Dict[int, Tuple[int, float, int]] = {}
+        for i in range(win, n_all - win):
+            h = float(recent_all[i]["high"])
+            l = float(recent_all[i]["low"])
+            ts_i = TechnicalCalculator._to_unix_sec(recent_all[i]["timestamp"])
+            if all(h >= float(recent_all[j]["high"]) for j in range(i - win, i + win + 1) if j != i):
+                all_sh[i] = (i, round(h, 2), ts_i)
+            if all(l <= float(recent_all[j]["low"]) for j in range(i - win, i + win + 1) if j != i):
+                all_sl[i] = (i, round(l, 2), ts_i)
+
+        sorted_sh = sorted(all_sh.values(), key=lambda x: x[0])
+        sorted_sl = sorted(all_sl.values(), key=lambda x: x[0])
+        if sorted_sh and sorted_sl:
+            act_sh: Optional[Tuple[int, float, int]] = sorted_sh[0]
+            act_sl: Optional[Tuple[int, float, int]] = sorted_sl[0]
+            walk_trend = "SIDEWAYS"
+            leg_start = max(act_sh[0], act_sl[0])
+            internal_idm: Optional[Tuple[int, float, int]] = None
+            idm_done = False
+
+            for k in range(leg_start + 1, n_all):
+                confirmed_idx = k - win
+                if confirmed_idx in all_sh:
+                    cand_sh = all_sh[confirmed_idx]
+                    if cand_sh[0] > leg_start:
+                        if walk_trend == "BEARISH" and act_sh is not None and cand_sh[1] < act_sh[1] - buf:
+                            internal_idm = cand_sh
+                        if act_sh is None or (cand_sh[0] > act_sh[0] and (walk_trend != "BEARISH" or cand_sh[1] < act_sh[1])):
+                            act_sh = cand_sh
+                if confirmed_idx in all_sl:
+                    cand_sl = all_sl[confirmed_idx]
+                    if cand_sl[0] > leg_start:
+                        if walk_trend == "BULLISH" and act_sl is not None and cand_sl[1] > act_sl[1] + buf:
+                            internal_idm = cand_sl
+                        if act_sl is None or (cand_sl[0] > act_sl[0] and (walk_trend != "BULLISH" or cand_sl[1] > act_sl[1])):
+                            act_sl = cand_sl
+
+                bar_close = float(recent_all[k]["close"])
+                bar_high = float(recent_all[k]["high"])
+                bar_low = float(recent_all[k]["low"])
+                bar_ts = TechnicalCalculator._to_unix_sec(recent_all[k]["timestamp"])
+
+                # Detect Inducement (IDM) sweep against minor internal swing before protected structural break
+                if not idm_done and internal_idm is not None and k > internal_idm[0] + 1:
+                    if walk_trend == "BULLISH" and act_sl is not None:
+                        if bar_low < internal_idm[1] - 0.15 and bar_low >= act_sl[1] - buf and k - internal_idm[0] <= 35:
+                            events_out.append({
+                                "type": "IDM",
+                                "bias": "BULLISH",
+                                "price": internal_idm[1],
+                                "from_ts": internal_idm[2],
+                                "to_ts": bar_ts,
+                                "side": "below",
+                            })
+                            idm_done = True
+                    elif walk_trend == "BEARISH" and act_sh is not None:
+                        if bar_high > internal_idm[1] + 0.15 and bar_high <= act_sh[1] + buf and k - internal_idm[0] <= 35:
+                            events_out.append({
+                                "type": "IDM",
+                                "bias": "BEARISH",
+                                "price": internal_idm[1],
+                                "from_ts": internal_idm[2],
+                                "to_ts": bar_ts,
+                                "side": "above",
+                            })
+                            idm_done = True
+
+                # Bullish structural break (BOS / MSS)
+                if act_sh is not None and k >= act_sh[0] + 3 and bar_close > act_sh[1] + buf:
+                    if k - act_sh[0] <= 55:
+                        ev_t = "MSS" if walk_trend == "BEARISH" else "BOS"
+                        events_out.append({
+                            "type": ev_t,
+                            "bias": "BULLISH",
+                            "price": act_sh[1],
+                            "from_ts": act_sh[2],
+                            "to_ts": bar_ts,
+                            "side": "above",
+                        })
+                    # Update protected SL to lowest low between old swing high and break candle
+                    seg_start = max(0, act_sh[0])
+                    trough_idx = min(range(seg_start, k + 1), key=lambda idx: float(recent_all[idx]["low"]))
+                    act_sl = (
+                        trough_idx,
+                        round(float(recent_all[trough_idx]["low"]), 2),
+                        TechnicalCalculator._to_unix_sec(recent_all[trough_idx]["timestamp"]),
+                    )
+                    act_sh = None
+                    walk_trend = "BULLISH"
+                    leg_start = k
+                    internal_idm = None
+                    idm_done = False
+                    continue
+
+                # Bearish structural break (BOS / MSS)
+                if act_sl is not None and k >= act_sl[0] + 3 and bar_close < act_sl[1] - buf:
+                    if k - act_sl[0] <= 55:
+                        ev_t = "MSS" if walk_trend == "BULLISH" else "BOS"
+                        events_out.append({
+                            "type": ev_t,
+                            "bias": "BEARISH",
+                            "price": act_sl[1],
+                            "from_ts": act_sl[2],
+                            "to_ts": bar_ts,
+                            "side": "below",
+                        })
+                    # Update protected SH to highest high between old swing low and break candle
+                    seg_start = max(0, act_sl[0])
+                    peak_idx = max(range(seg_start, k + 1), key=lambda idx: float(recent_all[idx]["high"]))
+                    act_sh = (
+                        peak_idx,
+                        round(float(recent_all[peak_idx]["high"]), 2),
+                        TechnicalCalculator._to_unix_sec(recent_all[peak_idx]["timestamp"]),
+                    )
+                    act_sl = None
+                    walk_trend = "BEARISH"
+                    leg_start = k
+                    internal_idm = None
+                    idm_done = False
+
+        bos_mss = [e for e in events_out if e["type"] in ("BOS", "MSS")][-6:]
+        idms = [e for e in events_out if e["type"] == "IDM"][-2:]
+        filtered_events = sorted(bos_mss + idms, key=lambda e: e["from_ts"])
+
         summary_map = {
             "BULLISH_BOS": f"Bullish BOS terkonfirmasi di atas swing high ${ref_sh:.2f} (kelanjutan struktur naik).",
             "BULLISH_CHOCH": f"Bullish CHoCH menembus LH ${ref_sh:.2f} (perubahan karakter struktur ke naik).",
@@ -648,6 +795,7 @@ class TechnicalCalculator:
             "last_swing_high": ref_sh,
             "last_swing_low": ref_sl,
             "break_level": break_level,
+            "events": filtered_events,
             "summary": summary_map.get(event, ""),
         }
 
@@ -689,6 +837,7 @@ class TechnicalCalculator:
                                 "displacement_atr": round(disp / max(0.5, atr_14), 2),
                                 "distance_pips": dist_p,
                                 "zone_type": "SMC_OB",
+                                "start_ts": TechnicalCalculator._to_unix_sec(recent[i]["timestamp"]),
                             })
                         break
 
@@ -710,6 +859,7 @@ class TechnicalCalculator:
                                 "displacement_atr": round(disp / max(0.5, atr_14), 2),
                                 "distance_pips": dist_p,
                                 "zone_type": "SMC_OB",
+                                "start_ts": TechnicalCalculator._to_unix_sec(recent[i]["timestamp"]),
                             })
                         break
 
@@ -749,6 +899,7 @@ class TechnicalCalculator:
                         "gap_pips": round((c2_l - c0_h) * 10.0, 1),
                         "distance_pips": dist_p,
                         "zone_type": "SMC_FVG",
+                        "start_ts": TechnicalCalculator._to_unix_sec(recent[i - 2]["timestamp"]),
                     })
 
             # Bearish FVG: gap between candle[i].high and candle[i-2].low
@@ -764,6 +915,7 @@ class TechnicalCalculator:
                         "gap_pips": round((c0_l - c2_h) * 10.0, 1),
                         "distance_pips": dist_p,
                         "zone_type": "SMC_FVG",
+                        "start_ts": TechnicalCalculator._to_unix_sec(recent[i - 2]["timestamp"]),
                     })
 
         bullish_fvgs.sort(key=lambda z: z["distance_pips"])
@@ -776,11 +928,18 @@ class TechnicalCalculator:
         current_price: float,
         atr_14: float,
     ) -> Dict[str, Any]:
-        """Detects Buy-Side (EQH/BSL) & Sell-Side (EQL/SSL) Liquidity Pools plus recent Liquidity Sweeps."""
-        recent = candles[-80:] if len(candles) > 80 else candles
+        """Detects Buy-Side (EQH/BSL) & Sell-Side (EQL/SSL) Liquidity Pools, EQL/EQH/BSL/SSL brackets & Liquidity Sweeps."""
+        recent_all = candles[-110:] if len(candles) > 110 else candles
+        recent = recent_all[-80:] if len(recent_all) > 80 else recent_all
         n = len(recent)
         if n < 12:
-            return {"bsl_pools": [], "ssl_pools": [], "sweep_signal": "NONE", "sweep_price": None}
+            return {
+                "bsl_pools": [],
+                "ssl_pools": [],
+                "sweep_signal": "NONE",
+                "sweep_price": None,
+                "brackets": [],
+            }
 
         tol = max(0.75, atr_14 * 0.22)
         hi_pts: List[float] = []
@@ -807,6 +966,132 @@ class TechnicalCalculator:
         bsl_pools = sorted([p for p in _find_eq_pools(hi_pts) if p > current_price])[:3]
         ssl_pools = sorted([p for p in _find_eq_pools(lo_pts) if p < current_price], reverse=True)[:3]
 
+        # Build time-anchored liquidity brackets (EQL, EQH, BUY SIDE LIQUIDITY, SELL SIDE LIQUIDITY)
+        brackets: List[Dict[str, Any]] = []
+        n_all = len(recent_all)
+        win_l = 2
+        swing_hi_pts: List[Tuple[int, float, int]] = []
+        swing_lo_pts: List[Tuple[int, float, int]] = []
+        for i in range(win_l, n_all - win_l):
+            h = float(recent_all[i]["high"])
+            l = float(recent_all[i]["low"])
+            ts_i = TechnicalCalculator._to_unix_sec(recent_all[i]["timestamp"])
+            if all(h >= float(recent_all[j]["high"]) for j in range(i - win_l, i + win_l + 1) if j != i):
+                swing_hi_pts.append((i, round(h, 2), ts_i))
+            if all(l <= float(recent_all[j]["low"]) for j in range(i - win_l, i + win_l + 1) if j != i):
+                swing_lo_pts.append((i, round(l, 2), ts_i))
+
+        eq_tol = max(0.85, atr_14 * 0.25)
+        eql_price: Optional[float] = None
+        for idx2 in range(len(swing_lo_pts) - 1, 0, -1):
+            i2, p2, ts2 = swing_lo_pts[idx2]
+            found_pair = False
+            for idx1 in range(idx2 - 1, -1, -1):
+                i1, p1, ts1 = swing_lo_pts[idx1]
+                span_b = i2 - i1
+                if span_b < 4:
+                    continue
+                if span_b > 45:
+                    break
+                if abs(p1 - p2) <= eq_tol:
+                    min_between = min(float(recent_all[m]["close"]) for m in range(i1 + 1, i2))
+                    if min_between >= min(p1, p2) - atr_14 * 0.6:
+                        eql_price = round(min(p1, p2), 2)
+                        brackets.append({
+                            "type": "EQL",
+                            "bias": "BULLISH",
+                            "price": eql_price,
+                            "from_ts": ts1,
+                            "to_ts": ts2,
+                            "side": "below",
+                            "extend_right": False,
+                        })
+                        found_pair = True
+                        break
+            if found_pair:
+                break
+
+        eqh_price: Optional[float] = None
+        for idx2 in range(len(swing_hi_pts) - 1, 0, -1):
+            i2, p2, ts2 = swing_hi_pts[idx2]
+            found_pair = False
+            for idx1 in range(idx2 - 1, -1, -1):
+                i1, p1, ts1 = swing_hi_pts[idx1]
+                span_b = i2 - i1
+                if span_b < 4:
+                    continue
+                if span_b > 45:
+                    break
+                if abs(p1 - p2) <= eq_tol:
+                    max_between = max(float(recent_all[m]["close"]) for m in range(i1 + 1, i2))
+                    if max_between <= max(p1, p2) + atr_14 * 0.6:
+                        eqh_price = round(max(p1, p2), 2)
+                        brackets.append({
+                            "type": "EQH",
+                            "bias": "BEARISH",
+                            "price": eqh_price,
+                            "from_ts": ts1,
+                            "to_ts": ts2,
+                            "side": "above",
+                            "extend_right": False,
+                        })
+                        found_pair = True
+                        break
+            if found_pair:
+                break
+
+        look_start = max(0, n_all - 75)
+        look_end = max(look_start + 3, n_all - 5)
+        last_ts = TechnicalCalculator._to_unix_sec(recent_all[-1]["timestamp"])
+
+        hi_cands = [pt for pt in swing_hi_pts if look_start <= pt[0] < look_end]
+        if not hi_cands and look_end > look_start:
+            best_hi_i = max(range(look_start, look_end), key=lambda idx: float(recent_all[idx]["high"]))
+            hi_cands = [(best_hi_i, round(float(recent_all[best_hi_i]["high"]), 2), TechnicalCalculator._to_unix_sec(recent_all[best_hi_i]["timestamp"]))]
+        if hi_cands:
+            bsl_idx, bsl_p, bsl_ts = max(hi_cands, key=lambda x: x[1])
+            if eqh_price is None or abs(bsl_p - eqh_price) > 0.35:
+                to_ts_bsl = last_ts
+                ext_bsl = True
+                for k in range(bsl_idx + 2, n_all):
+                    if float(recent_all[k]["high"]) > bsl_p + 0.10:
+                        to_ts_bsl = TechnicalCalculator._to_unix_sec(recent_all[k]["timestamp"])
+                        ext_bsl = False
+                        break
+                brackets.append({
+                    "type": "BUY SIDE LIQUIDITY",
+                    "bias": "BEARISH",
+                    "price": bsl_p,
+                    "from_ts": bsl_ts,
+                    "to_ts": to_ts_bsl,
+                    "side": "above",
+                    "extend_right": ext_bsl,
+                })
+
+        lo_cands = [pt for pt in swing_lo_pts if look_start <= pt[0] < look_end]
+        if not lo_cands and look_end > look_start:
+            best_lo_i = min(range(look_start, look_end), key=lambda idx: float(recent_all[idx]["low"]))
+            lo_cands = [(best_lo_i, round(float(recent_all[best_lo_i]["low"]), 2), TechnicalCalculator._to_unix_sec(recent_all[best_lo_i]["timestamp"]))]
+        if lo_cands:
+            ssl_idx, ssl_p, ssl_ts = min(lo_cands, key=lambda x: x[1])
+            if eql_price is None or abs(ssl_p - eql_price) > 0.35:
+                to_ts_ssl = last_ts
+                ext_ssl = True
+                for k in range(ssl_idx + 2, n_all):
+                    if float(recent_all[k]["low"]) < ssl_p - 0.10:
+                        to_ts_ssl = TechnicalCalculator._to_unix_sec(recent_all[k]["timestamp"])
+                        ext_ssl = False
+                        break
+                brackets.append({
+                    "type": "SELL SIDE LIQUIDITY",
+                    "bias": "BULLISH",
+                    "price": ssl_p,
+                    "from_ts": ssl_ts,
+                    "to_ts": to_ts_ssl,
+                    "side": "below",
+                    "extend_right": ext_ssl,
+                })
+
         # Check recent 6 bars for crisp liquidity sweep & reclaim
         sweep_signal = "NONE"
         sweep_price: Optional[float] = None
@@ -832,6 +1117,7 @@ class TechnicalCalculator:
             "ssl_pools": ssl_pools,
             "sweep_signal": sweep_signal,
             "sweep_price": sweep_price,
+            "brackets": brackets,
         }
 
     @staticmethod
@@ -858,13 +1144,14 @@ class TechnicalCalculator:
         s_sweet = round(dr_low + 0.705 * span, 2)
         s_high = round(dr_low + 0.786 * span, 2)
 
+        dr_start_ts = TechnicalCalculator._to_unix_sec(recent[0]["timestamp"])
         return {
             "dealing_high": dr_high,
             "dealing_low": dr_low,
             "range_pct": pct,
             "zone": zone,
-            "bullish_ote": {"low": b_low, "price": b_sweet, "high": b_high, "zone_type": "FIB_OTE"},
-            "bearish_ote": {"low": s_low, "price": s_sweet, "high": s_high, "zone_type": "FIB_OTE"},
+            "bullish_ote": {"low": b_low, "price": b_sweet, "high": b_high, "zone_type": "FIB_OTE", "start_ts": dr_start_ts},
+            "bearish_ote": {"low": s_low, "price": s_sweet, "high": s_high, "zone_type": "FIB_OTE", "start_ts": dr_start_ts},
         }
 
     @staticmethod

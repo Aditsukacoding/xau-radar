@@ -9,11 +9,13 @@ Widget buildTvLightweightWidget({
   TechnicalIndicatorsModel? indicators,
   TradeSetupModel? tradeSetup,
   required String timeframe,
+  required bool showStructure,
   required bool showSmcObFvg,
   required bool showSnrFlip,
   required bool showOteLiq,
   required bool showEmaVwap,
   required bool showSetup,
+  required bool isLightTheme,
   required ValueChanged<String> onTimeframeChanged,
   double height = 430,
 }) {

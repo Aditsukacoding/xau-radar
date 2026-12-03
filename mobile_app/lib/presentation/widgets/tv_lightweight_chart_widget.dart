@@ -28,17 +28,23 @@ class TvLightweightChartWidget extends StatefulWidget {
   });
 
   @override
-  State<TvLightweightChartWidget> createState() => _TvLightweightChartWidgetState();
+  State<TvLightweightChartWidget> createState() =>
+      _TvLightweightChartWidgetState();
 }
 
 class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
   Color _priceFlashColor = Colors.transparent;
 
+  // Ultra-clean SMC defaults matching clean TradingView layout:
+  // Structure brackets (BOS/MSS/IDM), OB/FVG boxes, Liquidity/OTE brackets, and Setup Position Tool ON;
+  // SNR/Flip & EMA/VWAP available in 1 tap.
+  bool _showStructure = true;
   bool _showSmcObFvg = true;
-  bool _showSnrFlip = true;
   bool _showOteLiq = true;
-  bool _showEmaVwap = true;
   bool _showSetupOverlay = true;
+  bool _showSnrFlip = false;
+  bool _showEmaVwap = false;
+  bool _isLightTheme = false;
 
   @override
   void didUpdateWidget(covariant TvLightweightChartWidget oldWidget) {
@@ -88,7 +94,7 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // 1. Header: Title, Engine Badge, Timeframe Selector
+          // 1. Header: Title, Theme Switcher, Timeframe Selector
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 14, 14, 8),
             child: Column(
@@ -97,7 +103,8 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
                 Row(
                   children: [
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 3),
                       decoration: BoxDecoration(
                         color: AppColors.primary.withValues(alpha: 0.14),
                         borderRadius: BorderRadius.circular(6),
@@ -109,7 +116,8 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
                       child: const Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(LucideIcons.candlestickChart, size: 12, color: AppColors.primary),
+                          Icon(LucideIcons.candlestickChart,
+                              size: 12, color: AppColors.primary),
                           SizedBox(width: 4),
                           Text(
                             'XAU/USD',
@@ -126,14 +134,16 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
                     const SizedBox(width: 8),
                     Flexible(
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 3),
                         decoration: BoxDecoration(
                           color: const Color(0x2010B981),
                           borderRadius: BorderRadius.circular(6),
-                          border: Border.all(color: const Color(0x6010B981), width: 0.8),
+                          border: Border.all(
+                              color: const Color(0x6010B981), width: 0.8),
                         ),
                         child: Text(
-                          '${widget.feedSource} • TV Engine',
+                          '${widget.feedSource} • SMC TV',
                           style: const TextStyle(
                             color: Color(0xFF10B981),
                             fontSize: 9.5,
@@ -145,12 +155,51 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
                       ),
                     ),
                     const SizedBox(width: 6),
-                    const Text(
-                      '60 FPS',
-                      style: TextStyle(
-                        color: AppColors.textMuted,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w600,
+                    // 1-Tap Light SMC / Dark Obsidian Theme Switcher
+                    GestureDetector(
+                      onTap: () =>
+                          setState(() => _isLightTheme = !_isLightTheme),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3.5),
+                        decoration: BoxDecoration(
+                          color: _isLightTheme
+                              ? Colors.white
+                              : AppColors.surfaceInset,
+                          borderRadius: BorderRadius.circular(7),
+                          border: Border.all(
+                            color: _isLightTheme
+                                ? const Color(0xFF2563EB)
+                                : AppColors.border,
+                            width: 0.9,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              _isLightTheme
+                                  ? LucideIcons.sun
+                                  : LucideIcons.moon,
+                              size: 11,
+                              color: _isLightTheme
+                                  ? const Color(0xFF2563EB)
+                                  : AppColors.gold,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              _isLightTheme ? 'Light' : 'Dark',
+                              style: TextStyle(
+                                color: _isLightTheme
+                                    ? const Color(0xFF0F172A)
+                                    : AppColors.textPrimary,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ],
@@ -187,7 +236,8 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
                   children: [
                     AnimatedContainer(
                       duration: const Duration(milliseconds: 240),
-                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 5, vertical: 1),
                       decoration: BoxDecoration(
                         color: _priceFlashColor,
                         borderRadius: BorderRadius.circular(6),
@@ -195,7 +245,9 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
                       child: Text(
                         '\$${latestCandle.close.toStringAsFixed(2)}',
                         style: TextStyle(
-                          color: latestCandle.isBullish ? AppColors.bullish : AppColors.bearish,
+                          color: latestCandle.isBullish
+                              ? AppColors.bullish
+                              : AppColors.bearish,
                           fontSize: 22.5,
                           fontWeight: FontWeight.w800,
                           letterSpacing: -0.5,
@@ -209,13 +261,16 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
                       children: [
                         Text(
                           latestCandle.timestamp.formatWibFull(),
-                          style: const TextStyle(color: AppColors.textMuted, fontSize: 10.5),
+                          style: const TextStyle(
+                              color: AppColors.textMuted, fontSize: 10.5),
                         ),
                         const SizedBox(width: 6),
                         Text(
                           '${diff >= 0 ? '+' : ''}${diff.toStringAsFixed(2)} (${diffPct >= 0 ? '+' : ''}${diffPct.toStringAsFixed(2)}%)',
                           style: TextStyle(
-                            color: diff >= 0 ? AppColors.bullish : AppColors.bearish,
+                            color: diff >= 0
+                                ? AppColors.bullish
+                                : AppColors.bearish,
                             fontSize: 10,
                             fontWeight: FontWeight.w700,
                             fontFamily: 'DMSans',
@@ -225,12 +280,15 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
                     ),
                   ],
                 ),
-                if (widget.tradeSetup != null && widget.tradeSetup!.entryPrice > 0)
+                if (widget.tradeSetup != null &&
+                    widget.tradeSetup!.entryPrice > 0)
                   Row(
                     children: [
-                      _buildMiniLevelBadge('SL', widget.tradeSetup!.stopLoss, AppColors.bearish),
+                      _buildMiniLevelBadge(
+                          'SL', widget.tradeSetup!.stopLoss, AppColors.bearish),
                       const SizedBox(width: 4),
-                      _buildMiniLevelBadge('TP1', widget.tradeSetup!.takeProfit1, AppColors.bullish),
+                      _buildMiniLevelBadge('TP1',
+                          widget.tradeSetup!.takeProfit1, AppColors.bullish),
                     ],
                   ),
               ],
@@ -245,11 +303,38 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
               child: Row(
                 children: [
                   _buildLayerChip(
+                    label: 'BOS / MSS / IDM',
+                    active: _showStructure,
+                    color: AppColors.textPrimary,
+                    onTap: () =>
+                        setState(() => _showStructure = !_showStructure),
+                  ),
+                  const SizedBox(width: 6),
+                  _buildLayerChip(
                     label: 'OB / FVG',
                     active: _showSmcObFvg,
-                    color: const Color(0xFF10B981),
-                    onTap: () => setState(() => _showSmcObFvg = !_showSmcObFvg),
+                    color: const Color(0xFF3B82F6),
+                    onTap: () =>
+                        setState(() => _showSmcObFvg = !_showSmcObFvg),
                   ),
+                  const SizedBox(width: 6),
+                  _buildLayerChip(
+                    label: 'Liq / EQL / OTE',
+                    active: _showOteLiq,
+                    color: AppColors.gold,
+                    onTap: () => setState(() => _showOteLiq = !_showOteLiq),
+                  ),
+                  if (widget.tradeSetup != null &&
+                      widget.tradeSetup!.entryPrice > 0) ...[
+                    const SizedBox(width: 6),
+                    _buildLayerChip(
+                      label: 'Setup ${widget.tradeSetup!.action}',
+                      active: _showSetupOverlay,
+                      color: const Color(0xFF06B6D4),
+                      onTap: () => setState(
+                          () => _showSetupOverlay = !_showSetupOverlay),
+                    ),
+                  ],
                   const SizedBox(width: 6),
                   _buildLayerChip(
                     label: 'SNR / Flip',
@@ -259,54 +344,38 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
                   ),
                   const SizedBox(width: 6),
                   _buildLayerChip(
-                    label: 'OTE / Liq',
-                    active: _showOteLiq,
-                    color: AppColors.gold,
-                    onTap: () => setState(() => _showOteLiq = !_showOteLiq),
-                  ),
-                  const SizedBox(width: 6),
-                  _buildLayerChip(
                     label: 'EMA / VWAP',
                     active: _showEmaVwap,
                     color: AppColors.purple,
                     onTap: () => setState(() => _showEmaVwap = !_showEmaVwap),
                   ),
-                  if (widget.tradeSetup != null && widget.tradeSetup!.entryPrice > 0) ...[
-                    const SizedBox(width: 6),
-                    _buildLayerChip(
-                      label: 'Setup ${widget.tradeSetup!.action}',
-                      active: _showSetupOverlay,
-                      color: widget.tradeSetup!.action == 'BUY'
-                          ? AppColors.bullish
-                          : AppColors.bearish,
-                      onTap: () => setState(() => _showSetupOverlay = !_showSetupOverlay),
-                    ),
-                  ],
                 ],
               ),
             ),
           ),
           const Divider(height: 1, color: AppColors.borderSubtle),
 
-          // 4. TradingView Lightweight Interactive Engine + Synchronized Institutional Zones
+          // 4. TradingView Lightweight Engine + Time-Anchored SMC Overlay
           ClipRect(
             child: tv_lw.buildTvLightweightWidget(
               candles: widget.candles,
               indicators: ind,
               tradeSetup: widget.tradeSetup,
               timeframe: widget.activeTimeframe,
+              showStructure: _showStructure,
               showSmcObFvg: _showSmcObFvg,
               showSnrFlip: _showSnrFlip,
               showOteLiq: _showOteLiq,
               showEmaVwap: _showEmaVwap,
               showSetup: _showSetupOverlay,
+              isLightTheme: _isLightTheme,
               onTimeframeChanged: widget.onTimeframeChanged,
               height: 430,
             ),
           ),
           const Divider(height: 1, color: AppColors.borderSubtle),
 
-          // 5. Institutional Telemetry Strip (SMC, MMXM, Range, MACD, VWAP, Sweep, Div)
+          // 5. Institutional Telemetry Strip
           if (ind != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
@@ -318,25 +387,33 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
                     'SMC: ${ind.smcEvent}',
                     ind.smcBias == 'BULLISH'
                         ? AppColors.bullish
-                        : (ind.smcBias == 'BEARISH' ? AppColors.bearish : AppColors.gold),
+                        : (ind.smcBias == 'BEARISH'
+                            ? AppColors.bearish
+                            : AppColors.gold),
                   ),
                   _buildMetricPill(
                     'MMXM: ${ind.mmxmModel}',
                     ind.mmxmBias == 'BULLISH'
                         ? AppColors.bullish
-                        : (ind.mmxmBias == 'BEARISH' ? AppColors.bearish : AppColors.cyan),
+                        : (ind.mmxmBias == 'BEARISH'
+                            ? AppColors.bearish
+                            : AppColors.cyan),
                   ),
                   _buildMetricPill(
                     '${ind.rangeZone} ${ind.rangePct.toStringAsFixed(0)}%',
                     ind.rangeZone == 'DISCOUNT'
                         ? AppColors.bullish
-                        : (ind.rangeZone == 'PREMIUM' ? AppColors.bearish : AppColors.gold),
+                        : (ind.rangeZone == 'PREMIUM'
+                            ? AppColors.bearish
+                            : AppColors.gold),
                   ),
                   _buildMetricPill(
                     'MACD: ${ind.macdBias}',
                     ind.macdBias == 'BULLISH'
                         ? AppColors.bullish
-                        : (ind.macdBias == 'BEARISH' ? AppColors.bearish : AppColors.textMuted),
+                        : (ind.macdBias == 'BEARISH'
+                            ? AppColors.bearish
+                            : AppColors.textMuted),
                   ),
                   if (ind.vwap != null)
                     _buildMetricPill(
@@ -351,7 +428,7 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
               ),
             ),
 
-          // 6. Gesture Hint + Color Legend Footer
+          // 6. Gesture Hint + Clean Legend Footer
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 6, 14, 12),
             child: Column(
@@ -361,17 +438,15 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
                   spacing: 10,
                   runSpacing: 4,
                   children: [
-                    _buildLegendItem('EMA 9', AppColors.maSlow),
-                    _buildLegendItem('EMA 21', AppColors.maFast),
-                    _buildLegendItem('VWAP', AppColors.purple),
-                    _buildLegendItem('OB', AppColors.bullish),
-                    _buildLegendItem('FVG', AppColors.cyan),
-                    _buildLegendItem('OTE', AppColors.gold),
+                    _buildLegendItem('BOS / MSS / IDM', AppColors.textPrimary),
+                    _buildLegendItem('Order Block', const Color(0xFF3B82F6)),
+                    _buildLegendItem('EQL / Liq', AppColors.gold),
+                    _buildLegendItem('Setup Target', const Color(0xFF06B6D4)),
                   ],
                 ),
                 const SizedBox(height: 5),
                 const Text(
-                  'Cubit / scroll zoom • Geser pan • Tarik skala harga kanan',
+                  'Cubit / scroll zoom • Geser pan • Tarik skala harga kanan • Tombol Dark/Light di kanan atas',
                   style: TextStyle(
                     color: AppColors.textTertiary,
                     fontSize: 10,

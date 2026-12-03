@@ -7,6 +7,7 @@ class ChartZoneItem {
   final int touches;
   final int rejections;
   final double distancePips;
+  final int? startTs;
 
   const ChartZoneItem({
     required this.low,
@@ -17,6 +18,7 @@ class ChartZoneItem {
     this.touches = 1,
     this.rejections = 0,
     this.distancePips = 0.0,
+    this.startTs,
   });
 
   factory ChartZoneItem.fromJson(Map<String, dynamic> json, {String defaultLabel = 'ZONA'}) {
@@ -33,6 +35,39 @@ class ChartZoneItem {
       touches: (json['touches'] as num?)?.toInt() ?? 1,
       rejections: (json['rejections'] as num?)?.toInt() ?? 0,
       distancePips: (json['distance_pips'] as num?)?.toDouble() ?? 0.0,
+      startTs: (json['start_ts'] as num?)?.toInt(),
+    );
+  }
+}
+
+class ChartBracketItem {
+  final String type; // BOS, MSS, IDM, EQL, EQH, BUY SIDE LIQUIDITY, SELL SIDE LIQUIDITY
+  final String bias; // BULLISH, BEARISH
+  final double price;
+  final int fromTs;
+  final int toTs;
+  final String side; // above | below
+  final bool extendRight;
+
+  const ChartBracketItem({
+    required this.type,
+    required this.bias,
+    required this.price,
+    required this.fromTs,
+    required this.toTs,
+    this.side = 'above',
+    this.extendRight = false,
+  });
+
+  factory ChartBracketItem.fromJson(Map<String, dynamic> json) {
+    return ChartBracketItem(
+      type: json['type']?.toString() ?? 'BOS',
+      bias: json['bias']?.toString() ?? 'BULLISH',
+      price: (json['price'] as num?)?.toDouble() ?? 0.0,
+      fromTs: (json['from_ts'] as num?)?.toInt() ?? 0,
+      toTs: (json['to_ts'] as num?)?.toInt() ?? 0,
+      side: json['side']?.toString() ?? 'above',
+      extendRight: json['extend_right'] == true,
     );
   }
 }
@@ -66,6 +101,7 @@ class TechnicalIndicatorsModel {
   final double? smcBreakLevel;
   final double? smcLastSwingHigh;
   final double? smcLastSwingLow;
+  final List<ChartBracketItem> smcEvents;
 
   final String mmxmModel;
   final String mmxmPhase;
@@ -84,6 +120,7 @@ class TechnicalIndicatorsModel {
   final List<double> sslPools;
   final String sweepSignal;
   final double? sweepPrice;
+  final List<ChartBracketItem> liquidityBrackets;
 
   final String macdBias;
   final double? macdHist;
@@ -119,6 +156,7 @@ class TechnicalIndicatorsModel {
     this.smcBreakLevel,
     this.smcLastSwingHigh,
     this.smcLastSwingLow,
+    this.smcEvents = const [],
     this.mmxmModel = 'NEUTRAL',
     this.mmxmPhase = 'CONSOLIDATION_ORIGINAL',
     this.mmxmBias = 'NEUTRAL',
@@ -134,6 +172,7 @@ class TechnicalIndicatorsModel {
     this.sslPools = const [],
     this.sweepSignal = 'NONE',
     this.sweepPrice,
+    this.liquidityBrackets = const [],
     this.macdBias = 'NEUTRAL',
     this.macdHist,
     this.vwap,
@@ -142,6 +181,15 @@ class TechnicalIndicatorsModel {
     this.psychSupport,
     this.psychResistance,
   });
+
+  static List<ChartBracketItem> _parseBrackets(dynamic raw) {
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map(ChartBracketItem.fromJson)
+        .where((b) => b.price > 0 && b.fromTs > 0 && b.toTs >= b.fromTs)
+        .toList();
+  }
 
   static List<ChartZoneItem> _parseZones(dynamic raw, String label) {
     if (raw is! List) return const [];
@@ -196,6 +244,7 @@ class TechnicalIndicatorsModel {
       smcBreakLevel: (smc['break_level'] as num?)?.toDouble(),
       smcLastSwingHigh: (smc['last_swing_high'] as num?)?.toDouble(),
       smcLastSwingLow: (smc['last_swing_low'] as num?)?.toDouble(),
+      smcEvents: _parseBrackets(smc['events']),
       mmxmModel: mmxm['model']?.toString() ?? 'NEUTRAL',
       mmxmPhase: mmxm['phase']?.toString() ?? 'CONSOLIDATION_ORIGINAL',
       mmxmBias: mmxm['bias']?.toString() ?? 'NEUTRAL',
@@ -211,6 +260,7 @@ class TechnicalIndicatorsModel {
       sslPools: (liq['ssl_pools'] as List<dynamic>?)?.map((e) => (e as num).toDouble()).toList() ?? const [],
       sweepSignal: liq['sweep_signal']?.toString() ?? 'NONE',
       sweepPrice: (liq['sweep_price'] as num?)?.toDouble(),
+      liquidityBrackets: _parseBrackets(liq['brackets']),
       macdBias: mom['macd_bias']?.toString() ?? 'NEUTRAL',
       macdHist: (mom['macd_hist'] as num?)?.toDouble(),
       vwap: (mom['vwap'] as num?)?.toDouble(),
