@@ -1,12 +1,16 @@
 import 'dart:async';
+import 'dart:math';
 import 'package:flutter/cupertino.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:flutter/material.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/network/api_service.dart';
+import '../../data/models/price_candle_model.dart';
 import '../../data/models/technical_indicators_model.dart';
 import '../../data/models/trade_setup_model.dart';
 import '../widgets/ios_glass_card.dart';
+import '../widgets/ios_segmented_control.dart';
+import '../widgets/candlestick_chart_widget.dart';
 import '../widgets/tradingview_chart_widget.dart';
 import '../widgets/trade_setup_card.dart';
 import '../widgets/market_analysis_card.dart';
@@ -20,13 +24,17 @@ class TechnicalScreen extends StatefulWidget {
 
 class _TechnicalScreenState extends State<TechnicalScreen> {
   final ApiService _api = ApiService();
+  List<PriceCandleModel> _candles = [];
   TechnicalIndicatorsModel? _indicators;
   TradeSetupModel? _tradeSetup;
   bool _isLoading = true;
   String? _error;
-  String _activeTimeframe = '5m';
+  String _activeTimeframe = '15m';
+  String _chartMode = 'ZONA'; // 'ZONA' (Chart Zona AI) | 'TRADINGVIEW'
 
+  Timer? _livePricePollTimer;
   Timer? _indicatorsAutoSyncTimer;
+  bool _isPollingTick = false;
 
   @override
   void initState() {
@@ -37,15 +45,46 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
 
   @override
   void dispose() {
+    _livePricePollTimer?.cancel();
     _indicatorsAutoSyncTimer?.cancel();
     super.dispose();
   }
 
   void _startRealtimeStreaming() {
+    _livePricePollTimer?.cancel();
     _indicatorsAutoSyncTimer?.cancel();
-    // Periodic background silent sync of indicators & trade setup every 60s
+
+    // Smooth 5s live spot tick update when rendering Chart Zona AI
+    _livePricePollTimer = Timer.periodic(const Duration(seconds: 5), (_) async {
+      if (!mounted || _isPollingTick || _chartMode != 'ZONA' || _candles.isEmpty) return;
+      _isPollingTick = true;
+      try {
+        final tick = await _api.getLivePriceTick(symbol: 'XAUUSD');
+        final double? price = (tick['current_price'] as num?)?.toDouble();
+        if (price != null && price > 500 && mounted) {
+          _applyPriceTick(price);
+        }
+      } catch (_) {
+      } finally {
+        _isPollingTick = false;
+      }
+    });
+
+    // Periodic background silent sync of indicators, candles & trade setup every 60s
     _indicatorsAutoSyncTimer = Timer.periodic(const Duration(seconds: 60), (_) {
       _loadTechnicalData(silent: true);
+    });
+  }
+
+  void _applyPriceTick(double newPrice) {
+    if (_candles.isEmpty) return;
+    final last = _candles.last;
+    setState(() {
+      _candles[_candles.length - 1] = last.copyWith(
+        close: newPrice,
+        high: max(last.high, newPrice),
+        low: min(last.low, newPrice),
+      );
     });
   }
 
@@ -56,19 +95,24 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
         _error = null;
       });
     }
+    final tfQuery = _activeTimeframe.toLowerCase();
     try {
-      // Fetch only what the screen renders (TradingView widget handles candles & live ticks)
       final results = await Future.wait([
-        _api.getTechnicalIndicators('XAUUSD', timeframe: _activeTimeframe),
+        _api.getTechnicalIndicators('XAUUSD', timeframe: tfQuery),
+        _api.getCandles('XAUUSD', timeframe: tfQuery, limit: 70).catchError((_) => <PriceCandleModel>[]),
         _api.getLatestAnalysis(symbol: 'XAUUSD').then<TradeSetupModel?>((rep) => rep.tradeSetup).catchError((_) => null),
       ]);
 
       final indicators = results[0] as TechnicalIndicatorsModel;
-      final tradeSetup = results[1] as TradeSetupModel?;
+      final candles = results[1] as List<PriceCandleModel>;
+      final tradeSetup = results[2] as TradeSetupModel?;
 
       if (mounted) {
         setState(() {
           _indicators = indicators;
+          if (candles.isNotEmpty) {
+            _candles = candles;
+          }
           _tradeSetup = tradeSetup;
           _isLoading = false;
           _error = null;
@@ -85,9 +129,10 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
   }
 
   void _onTimeframeChanged(String tf) {
-    if (_activeTimeframe != tf) {
+    final norm = tf.toLowerCase();
+    if (_activeTimeframe != norm) {
       setState(() {
-        _activeTimeframe = tf;
+        _activeTimeframe = norm;
       });
       _loadTechnicalData();
     }
@@ -182,13 +227,48 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
                           ),
                         ),
 
-                        // Live Real-Time Interactive TradingView Chart
-                        TradingViewChartWidget(
-                          symbol: 'FOREXCOM:XAUUSD',
-                          activeTimeframe: _activeTimeframe,
-                          onTimeframeChanged: _onTimeframeChanged,
+                        // Mode Chart Toggle: Chart Zona AI (SMC/OB/FVG/SNR/OTE Overlay) vs TradingView
+                        Row(
+                          children: [
+                            Expanded(
+                              child: IosSegmentedControl<String>(
+                                items: const {
+                                  'ZONA': 'Chart Zona AI',
+                                  'TRADINGVIEW': 'TradingView',
+                                },
+                                selectedValue: _chartMode,
+                                onValueChanged: (mode) => setState(() => _chartMode = mode),
+                              ),
+                            ),
+                          ],
                         ),
+                        const SizedBox(height: 12),
+
+                        // Interactive Chart: Institutional Visual Zones OR TradingView Live
+                        if (_chartMode == 'ZONA' && _candles.isNotEmpty)
+                          CandlestickChartWidget(
+                            candles: _candles,
+                            indicators: _indicators,
+                            supportLevels: _indicators?.supportLevels ?? const [],
+                            resistanceLevels: _indicators?.resistanceLevels ?? const [],
+                            activeTimeframe: _activeTimeframe,
+                            onTimeframeChanged: _onTimeframeChanged,
+                            tradeSetup: _tradeSetup,
+                            feedSource: 'FOREX.com • Spot',
+                          )
+                        else
+                          TradingViewChartWidget(
+                            symbol: 'FOREXCOM:XAUUSD',
+                            activeTimeframe: _activeTimeframe,
+                            onTimeframeChanged: _onTimeframeChanged,
+                          ),
                         const SizedBox(height: 16),
+
+                        // Peta Zona Institusional Summary Card (SMC • MMXM • SNR • OTE)
+                        if (_indicators != null) ...[
+                          _buildInstitutionalZoneMapCard(_indicators!),
+                          const SizedBox(height: 16),
+                        ],
 
                         // Hasil Pembacaan Chart TradingView: Entry, SL, TP1, TP2
                         if (_tradeSetup != null && _tradeSetup!.entryPrice > 0) ...[
@@ -464,6 +544,119 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
                     ),
                   ),
                 ),
+    );
+  }
+
+  Widget _buildInstitutionalZoneMapCard(TechnicalIndicatorsModel ind) {
+    String fmtZoneList(List<ChartZoneItem> zones, String emptyLabel) {
+      if (zones.isEmpty) return emptyLabel;
+      return zones
+          .take(2)
+          .map((z) => '\$${z.low.toStringAsFixed(2)}–\$${z.high.toStringAsFixed(2)}')
+          .join('  •  ');
+    }
+
+    String fmtPools(List<double> pools, String emptyLabel) {
+      if (pools.isEmpty) return emptyLabel;
+      return pools.take(2).map((p) => '\$${p.toStringAsFixed(2)}').join(' • ');
+    }
+
+    return IosGlassCard(
+      borderRadius: 20,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Expanded(
+                child: Text(
+                  'PETA ZONA INSTITUSIONAL (SMC • MMXM • OTE)',
+                  style: TextStyle(color: AppColors.textMuted, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 0.6),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: AppColors.gold.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: AppColors.gold.withValues(alpha: 0.35)),
+                ),
+                child: Text(
+                  '${ind.mmxmModel} • ${ind.rangeZone} ${ind.rangePct.toStringAsFixed(0)}%',
+                  style: const TextStyle(color: AppColors.gold, fontSize: 10, fontWeight: FontWeight.w800),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          _buildZoneRow('SMC BOS / CHoCH', '${ind.smcEvent}${ind.smcBreakLevel != null ? ' @ \$${ind.smcBreakLevel!.toStringAsFixed(2)}' : ''}',
+              ind.smcBias == 'BULLISH' ? AppColors.bullish : (ind.smcBias == 'BEARISH' ? AppColors.bearish : AppColors.gold)),
+          const Divider(height: 14, color: AppColors.borderSubtle),
+          _buildZoneRow('Bullish OB (Demand)', fmtZoneList(ind.bullishObs, 'Menunggu displacement OB baru'), const Color(0xFF34D399)),
+          const Divider(height: 14, color: AppColors.borderSubtle),
+          _buildZoneRow('Bearish OB (Supply)', fmtZoneList(ind.bearishObs, 'Menunggu displacement OB baru'), AppColors.bearish),
+          const Divider(height: 14, color: AppColors.borderSubtle),
+          _buildZoneRow('Fair Value Gap (FVG)',
+              'Bull: ${fmtZoneList(ind.bullishFvgs, '-')}  |  Bear: ${fmtZoneList(ind.bearishFvgs, '-')}', AppColors.cyan),
+          const Divider(height: 14, color: AppColors.borderSubtle),
+          _buildZoneRow(
+            'Fib OTE (0.618–0.786)',
+            ind.bullishOte != null
+                ? 'Bull \$${ind.bullishOte!.low.toStringAsFixed(1)}–${ind.bullishOte!.high.toStringAsFixed(1)}'
+                    '${ind.bearishOte != null ? ' | Bear \$${ind.bearishOte!.low.toStringAsFixed(1)}–${ind.bearishOte!.high.toStringAsFixed(1)}' : ''}'
+                : '-',
+            AppColors.gold,
+          ),
+          const Divider(height: 14, color: AppColors.borderSubtle),
+          _buildZoneRow('Likuiditas (BSL / SSL)', 'BSL: ${fmtPools(ind.bslPools, '-')}  |  SSL: ${fmtPools(ind.sslPools, '-')}', AppColors.textPrimary),
+          const Divider(height: 14, color: AppColors.borderSubtle),
+          _buildZoneRow('MACD / VWAP / Div', 'MACD ${ind.macdBias} • VWAP ${ind.vwap != null ? '\$${ind.vwap!.toStringAsFixed(2)}' : '-'} (${ind.priceVsVwap}) • ${ind.rsiDivergence}', AppColors.purple),
+          if (ind.mmxmNote.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceInset,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppColors.borderSubtle),
+              ),
+              child: Text(
+                ind.mmxmNote,
+                style: const TextStyle(color: AppColors.textSecondary, fontSize: 11.5, height: 1.35),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildZoneRow(String label, String value, Color valueColor) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 132,
+          child: Text(label, style: const TextStyle(color: AppColors.textMuted, fontSize: 11.5, fontWeight: FontWeight.w600)),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            value,
+            textAlign: TextAlign.right,
+            style: TextStyle(
+              color: valueColor,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              fontFamily: 'DMSans',
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+      ],
     );
   }
 

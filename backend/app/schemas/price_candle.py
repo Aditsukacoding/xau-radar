@@ -1,6 +1,6 @@
 from pydantic import BaseModel, ConfigDict, field_serializer
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import List, Optional, Dict, Any
 
 
 class PriceCandleBase(BaseModel):
@@ -45,3 +45,12 @@ class TechnicalIndicatorsResponse(BaseModel):
     support_levels: List[float] = []
     resistance_levels: List[float] = []
     summary: str
+    smc_structure: Optional[Dict[str, Any]] = None
+    order_blocks: Optional[Dict[str, Any]] = None
+    fair_value_gaps: Optional[Dict[str, Any]] = None
+    liquidity: Optional[Dict[str, Any]] = None
+    premium_discount_ote: Optional[Dict[str, Any]] = None
+    mmxm: Optional[Dict[str, Any]] = None
+    macd_vwap_div: Optional[Dict[str, Any]] = None
+    structural_demand_zones: List[Dict[str, Any]] = []
+    structural_supply_zones: List[Dict[str, Any]] = []

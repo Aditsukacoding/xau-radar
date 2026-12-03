@@ -161,4 +161,13 @@ async def get_technical_indicators(
         support_levels=calc_res["support_levels"],
         resistance_levels=calc_res["resistance_levels"],
         summary=calc_res["summary"],
+        smc_structure=calc_res.get("smc_structure"),
+        order_blocks=calc_res.get("order_blocks"),
+        fair_value_gaps=calc_res.get("fair_value_gaps"),
+        liquidity=calc_res.get("liquidity"),
+        premium_discount_ote=calc_res.get("premium_discount_ote"),
+        mmxm=calc_res.get("mmxm"),
+        macd_vwap_div=calc_res.get("macd_vwap_div"),
+        structural_demand_zones=calc_res.get("structural_demand_zones") or [],
+        structural_supply_zones=calc_res.get("structural_supply_zones") or [],
     )

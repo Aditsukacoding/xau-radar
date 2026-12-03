@@ -1,3 +1,42 @@
+class ChartZoneItem {
+  final double low;
+  final double high;
+  final double price;
+  final String zoneType;
+  final String label;
+  final int touches;
+  final int rejections;
+  final double distancePips;
+
+  const ChartZoneItem({
+    required this.low,
+    required this.high,
+    required this.price,
+    required this.zoneType,
+    required this.label,
+    this.touches = 1,
+    this.rejections = 0,
+    this.distancePips = 0.0,
+  });
+
+  factory ChartZoneItem.fromJson(Map<String, dynamic> json, {String defaultLabel = 'ZONA'}) {
+    final p = (json['price'] as num?)?.toDouble() ?? 0.0;
+    final l = (json['low'] as num?)?.toDouble() ?? (p - 0.6);
+    final h = (json['high'] as num?)?.toDouble() ?? (p + 0.6);
+    final zType = json['zone_type']?.toString() ?? defaultLabel;
+    return ChartZoneItem(
+      low: l <= h ? l : h,
+      high: h >= l ? h : l,
+      price: p > 0 ? p : (l + h) / 2.0,
+      zoneType: zType,
+      label: defaultLabel,
+      touches: (json['touches'] as num?)?.toInt() ?? 1,
+      rejections: (json['rejections'] as num?)?.toInt() ?? 0,
+      distancePips: (json['distance_pips'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
 class TechnicalIndicatorsModel {
   final String symbol;
   final String timeframe;
@@ -14,6 +53,46 @@ class TechnicalIndicatorsModel {
   final List<double> resistanceLevels;
   final String summary;
 
+  // Institutional Multi-Methodology Overlays (SMC, OB, FVG, SNR/Flip, OTE, MMXM, MACD/VWAP)
+  final List<ChartZoneItem> bullishObs;
+  final List<ChartZoneItem> bearishObs;
+  final List<ChartZoneItem> bullishFvgs;
+  final List<ChartZoneItem> bearishFvgs;
+  final List<ChartZoneItem> demandZones;
+  final List<ChartZoneItem> supplyZones;
+
+  final String smcEvent;
+  final String smcBias;
+  final double? smcBreakLevel;
+  final double? smcLastSwingHigh;
+  final double? smcLastSwingLow;
+
+  final String mmxmModel;
+  final String mmxmPhase;
+  final String mmxmBias;
+  final String mmxmNote;
+  final double? mmxmDrawTarget;
+
+  final String rangeZone;
+  final double rangePct;
+  final double? dealingHigh;
+  final double? dealingLow;
+  final ChartZoneItem? bullishOte;
+  final ChartZoneItem? bearishOte;
+
+  final List<double> bslPools;
+  final List<double> sslPools;
+  final String sweepSignal;
+  final double? sweepPrice;
+
+  final String macdBias;
+  final double? macdHist;
+  final double? vwap;
+  final String priceVsVwap;
+  final String rsiDivergence;
+  final double? psychSupport;
+  final double? psychResistance;
+
   TechnicalIndicatorsModel({
     required this.symbol,
     required this.timeframe,
@@ -29,9 +108,62 @@ class TechnicalIndicatorsModel {
     required this.supportLevels,
     required this.resistanceLevels,
     required this.summary,
+    this.bullishObs = const [],
+    this.bearishObs = const [],
+    this.bullishFvgs = const [],
+    this.bearishFvgs = const [],
+    this.demandZones = const [],
+    this.supplyZones = const [],
+    this.smcEvent = 'CONSOLIDATION',
+    this.smcBias = 'SIDEWAYS',
+    this.smcBreakLevel,
+    this.smcLastSwingHigh,
+    this.smcLastSwingLow,
+    this.mmxmModel = 'NEUTRAL',
+    this.mmxmPhase = 'CONSOLIDATION_ORIGINAL',
+    this.mmxmBias = 'NEUTRAL',
+    this.mmxmNote = '',
+    this.mmxmDrawTarget,
+    this.rangeZone = 'EQUILIBRIUM',
+    this.rangePct = 50.0,
+    this.dealingHigh,
+    this.dealingLow,
+    this.bullishOte,
+    this.bearishOte,
+    this.bslPools = const [],
+    this.sslPools = const [],
+    this.sweepSignal = 'NONE',
+    this.sweepPrice,
+    this.macdBias = 'NEUTRAL',
+    this.macdHist,
+    this.vwap,
+    this.priceVsVwap = 'AT',
+    this.rsiDivergence = 'NONE',
+    this.psychSupport,
+    this.psychResistance,
   });
 
+  static List<ChartZoneItem> _parseZones(dynamic raw, String label) {
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map<String, dynamic>>()
+        .map((e) => ChartZoneItem.fromJson(e, defaultLabel: label))
+        .where((z) => z.high > 0 && z.low > 0)
+        .toList();
+  }
+
   factory TechnicalIndicatorsModel.fromJson(Map<String, dynamic> json) {
+    final smc = (json['smc_structure'] as Map<String, dynamic>?) ?? const {};
+    final obs = (json['order_blocks'] as Map<String, dynamic>?) ?? const {};
+    final fvgs = (json['fair_value_gaps'] as Map<String, dynamic>?) ?? const {};
+    final liq = (json['liquidity'] as Map<String, dynamic>?) ?? const {};
+    final pd = (json['premium_discount_ote'] as Map<String, dynamic>?) ?? const {};
+    final mmxm = (json['mmxm'] as Map<String, dynamic>?) ?? const {};
+    final mom = (json['macd_vwap_div'] as Map<String, dynamic>?) ?? const {};
+
+    final bOteRaw = pd['bullish_ote'];
+    final sOteRaw = pd['bearish_ote'];
+
     return TechnicalIndicatorsModel(
       symbol: json['symbol'] ?? 'XAUUSD',
       timeframe: json['timeframe'] ?? '1h',
@@ -47,12 +179,45 @@ class TechnicalIndicatorsModel {
       supportLevels: (json['support_levels'] as List<dynamic>?)
               ?.map((e) => (e as num).toDouble())
               .toList() ??
-          [],
+          const [],
       resistanceLevels: (json['resistance_levels'] as List<dynamic>?)
               ?.map((e) => (e as num).toDouble())
               .toList() ??
-          [],
+          const [],
       summary: json['summary'] ?? '',
+      bullishObs: _parseZones(obs['bullish_obs'], 'Bull OB'),
+      bearishObs: _parseZones(obs['bearish_obs'], 'Bear OB'),
+      bullishFvgs: _parseZones(fvgs['bullish_fvgs'], 'Bull FVG'),
+      bearishFvgs: _parseZones(fvgs['bearish_fvgs'], 'Bear FVG'),
+      demandZones: _parseZones(json['structural_demand_zones'], 'Demand'),
+      supplyZones: _parseZones(json['structural_supply_zones'], 'Supply'),
+      smcEvent: smc['event']?.toString() ?? 'CONSOLIDATION',
+      smcBias: smc['structure_bias']?.toString() ?? 'SIDEWAYS',
+      smcBreakLevel: (smc['break_level'] as num?)?.toDouble(),
+      smcLastSwingHigh: (smc['last_swing_high'] as num?)?.toDouble(),
+      smcLastSwingLow: (smc['last_swing_low'] as num?)?.toDouble(),
+      mmxmModel: mmxm['model']?.toString() ?? 'NEUTRAL',
+      mmxmPhase: mmxm['phase']?.toString() ?? 'CONSOLIDATION_ORIGINAL',
+      mmxmBias: mmxm['bias']?.toString() ?? 'NEUTRAL',
+      mmxmNote: mmxm['note']?.toString() ?? '',
+      mmxmDrawTarget: (mmxm['draw_on_liquidity'] as num?)?.toDouble(),
+      rangeZone: pd['zone']?.toString() ?? 'EQUILIBRIUM',
+      rangePct: (pd['range_pct'] as num?)?.toDouble() ?? 50.0,
+      dealingHigh: (pd['dealing_high'] as num?)?.toDouble(),
+      dealingLow: (pd['dealing_low'] as num?)?.toDouble(),
+      bullishOte: bOteRaw is Map<String, dynamic> ? ChartZoneItem.fromJson(bOteRaw, defaultLabel: 'Fib OTE') : null,
+      bearishOte: sOteRaw is Map<String, dynamic> ? ChartZoneItem.fromJson(sOteRaw, defaultLabel: 'Fib OTE') : null,
+      bslPools: (liq['bsl_pools'] as List<dynamic>?)?.map((e) => (e as num).toDouble()).toList() ?? const [],
+      sslPools: (liq['ssl_pools'] as List<dynamic>?)?.map((e) => (e as num).toDouble()).toList() ?? const [],
+      sweepSignal: liq['sweep_signal']?.toString() ?? 'NONE',
+      sweepPrice: (liq['sweep_price'] as num?)?.toDouble(),
+      macdBias: mom['macd_bias']?.toString() ?? 'NEUTRAL',
+      macdHist: (mom['macd_hist'] as num?)?.toDouble(),
+      vwap: (mom['vwap'] as num?)?.toDouble(),
+      priceVsVwap: mom['price_vs_vwap']?.toString() ?? 'AT',
+      rsiDivergence: mom['rsi_divergence']?.toString() ?? 'NONE',
+      psychSupport: (mom['psych_support'] as num?)?.toDouble(),
+      psychResistance: (mom['psych_resistance'] as num?)?.toDouble(),
     );
   }
 }
