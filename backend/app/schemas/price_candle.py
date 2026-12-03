@@ -54,3 +54,8 @@ class TechnicalIndicatorsResponse(BaseModel):
     macd_vwap_div: Optional[Dict[str, Any]] = None
     structural_demand_zones: List[Dict[str, Any]] = []
     structural_supply_zones: List[Dict[str, Any]] = []
+    pivot_points: Optional[Dict[str, Any]] = None
+    bollinger_bands: Optional[Dict[str, Any]] = None
+    stochastic: Optional[Dict[str, Any]] = None
+    chart_pattern: Optional[Dict[str, Any]] = None
+    analyzed_zones: List[Dict[str, Any]] = []

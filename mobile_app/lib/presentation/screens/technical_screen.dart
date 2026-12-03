@@ -30,7 +30,8 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
   bool _isLoading = true;
   String? _error;
   String _activeTimeframe = '15m';
-  String _chartMode = 'ZONA'; // 'ZONA' (Chart Zona AI) | 'TRADINGVIEW'
+  String _chartMode = 'ZONA'; // 'ZONA' (TV Zona AI) | 'TRADINGVIEW'
+  AnalyzedZoneEntry? _selectedZone;
 
   Timer? _livePricePollTimer;
   Timer? _indicatorsAutoSyncTimer;
@@ -133,6 +134,7 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
     if (_activeTimeframe != norm) {
       setState(() {
         _activeTimeframe = norm;
+        _selectedZone = null;
       });
       _loadTechnicalData();
     }
@@ -252,6 +254,8 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
                             activeTimeframe: _activeTimeframe,
                             onTimeframeChanged: _onTimeframeChanged,
                             tradeSetup: _tradeSetup,
+                            previewZone: _selectedZone,
+                            onClearPreviewZone: () => setState(() => _selectedZone = null),
                             feedSource: 'FOREX.com • Spot',
                           )
                         else
@@ -259,10 +263,19 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
                             symbol: 'FOREXCOM:XAUUSD',
                             activeTimeframe: _activeTimeframe,
                             onTimeframeChanged: _onTimeframeChanged,
+                            indicators: _indicators,
+                            tradeSetup: _tradeSetup,
+                            selectedZone: _selectedZone,
                           ),
                         const SizedBox(height: 16),
 
-                        // Peta Zona Institusional Summary Card (SMC • MMXM • SNR • OTE)
+                        // Analisa Otomatis Setiap Zona -> Siap Entry (Multi-Teknikal)
+                        if (_indicators != null && _indicators!.analyzedZones.isNotEmpty) ...[
+                          _buildAnalyzedZonesCard(_indicators!),
+                          const SizedBox(height: 16),
+                        ],
+
+                        // Peta Zona Institusional Summary Card (SMC • MMXM • SNR • OTE • Pivot • BB)
                         if (_indicators != null) ...[
                           _buildInstitutionalZoneMapCard(_indicators!),
                           const SizedBox(height: 16),
@@ -545,6 +558,205 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
     );
   }
 
+  Widget _buildAnalyzedZonesCard(TechnicalIndicatorsModel ind) {
+    return IosGlassCard(
+      borderRadius: 20,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(LucideIcons.radar, size: 15, color: AppColors.gold),
+              const SizedBox(width: 6),
+              const Expanded(
+                child: Text(
+                  'ANALISA SETIAP ZONA → ENTRY OTOMATIS',
+                  style: TextStyle(
+                    color: AppColors.textMuted,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.6,
+                  ),
+                ),
+              ),
+              Text(
+                '${ind.analyzedZones.length} Zona • Ketuk utk Chart',
+                style: const TextStyle(
+                  color: AppColors.cyan,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          ...ind.analyzedZones.map((z) {
+            final bool isSelected = _selectedZone != null &&
+                _selectedZone!.action == z.action &&
+                (_selectedZone!.entryPrice - z.entryPrice).abs() < 0.05;
+            final bool isBuy = z.action == 'BUY';
+            final Color sideColor = isBuy ? AppColors.bullish : AppColors.bearish;
+            final Color statusColor = z.status == 'ENTRY NOW'
+                ? const Color(0xFF10B981)
+                : (z.status == 'SIAP LIMIT' ? AppColors.gold : AppColors.textMuted);
+
+            return GestureDetector(
+              onTap: () {
+                setState(() {
+                  _selectedZone = isSelected ? null : z;
+                });
+              },
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: isSelected
+                      ? sideColor.withValues(alpha: 0.12)
+                      : AppColors.surfaceInset,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: isSelected
+                        ? sideColor
+                        : sideColor.withValues(alpha: 0.25),
+                    width: isSelected ? 1.3 : 0.8,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: sideColor.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            '${z.action} ${z.executionType}',
+                            style: TextStyle(
+                              color: sideColor,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: statusColor.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: statusColor.withValues(alpha: 0.40), width: 0.7),
+                          ),
+                          child: Text(
+                            z.status,
+                            style: TextStyle(
+                              color: statusColor,
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        const Spacer(),
+                        Text(
+                          'Q=${z.score}/100 • ${z.rrr}',
+                          style: const TextStyle(
+                            color: AppColors.gold,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w800,
+                            fontFamily: 'DMSans',
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 5,
+                      runSpacing: 5,
+                      children: z.methods
+                          .map(
+                            (m) => Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.05),
+                                borderRadius: BorderRadius.circular(5),
+                                border: Border.all(color: AppColors.borderSubtle),
+                              ),
+                              child: Text(
+                                m,
+                                style: const TextStyle(
+                                  color: AppColors.textSecondary,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          )
+                          .toList(),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        _buildZoneLevelCol('ENTRY', '\$${z.entryPrice.toStringAsFixed(2)}', AppColors.gold),
+                        _buildZoneLevelCol('SL (-${z.riskPips.toStringAsFixed(0)}p)', '\$${z.stopLoss.toStringAsFixed(2)}', AppColors.bearish),
+                        _buildZoneLevelCol('TP1 (+${z.rewardTp1Pips.toStringAsFixed(0)}p)', '\$${z.takeProfit1.toStringAsFixed(2)}', AppColors.bullish),
+                        _buildZoneLevelCol('TP2 (+${z.rewardTp2Pips.toStringAsFixed(0)}p)', '\$${z.takeProfit2.toStringAsFixed(2)}', const Color(0xFF10B981)),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      z.technicalAnalysis,
+                      style: const TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 11,
+                        height: 1.35,
+                      ),
+                    ),
+                    if (isSelected) ...[
+                      const SizedBox(height: 6),
+                      const Text(
+                        '✓ Ditampilkan di Chart TV Zona AI & Pine Script v5 (ketuk lagi untuk reset)',
+                        style: TextStyle(
+                          color: AppColors.cyan,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            );
+          }),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildZoneLevelCol(String label, String value, Color col) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: const TextStyle(color: AppColors.textMuted, fontSize: 9.5, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 2),
+        Text(
+          value,
+          style: TextStyle(
+            color: col,
+            fontSize: 11.5,
+            fontWeight: FontWeight.w800,
+            fontFamily: 'DMSans',
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildInstitutionalZoneMapCard(TechnicalIndicatorsModel ind) {
     String fmtZoneList(List<ChartZoneItem> zones, String emptyLabel) {
       if (zones.isEmpty) return emptyLabel;
@@ -609,6 +821,14 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
           ),
           const Divider(height: 14, color: AppColors.borderSubtle),
           _buildZoneRow('Likuiditas (BSL / SSL)', 'BSL: ${fmtPools(ind.bslPools, '-')}  |  SSL: ${fmtPools(ind.sslPools, '-')}', AppColors.textPrimary),
+          const Divider(height: 14, color: AppColors.borderSubtle),
+          _buildZoneRow('Pivot P / S1 / R1',
+              'P ${ind.pivotP?.toStringAsFixed(1) ?? '-'} | S1 ${ind.pivotS1?.toStringAsFixed(1) ?? '-'} | R1 ${ind.pivotR1?.toStringAsFixed(1) ?? '-'}', AppColors.cyan),
+          const Divider(height: 14, color: AppColors.borderSubtle),
+          _buildZoneRow('BB(20,2) & Stoch',
+              'BB ${ind.bbLower?.toStringAsFixed(1) ?? '-'}–${ind.bbUpper?.toStringAsFixed(1) ?? '-'} (${ind.bbPosition}) • Stoch ${ind.stochK?.toStringAsFixed(0) ?? '-'} (${ind.stochSignal})', AppColors.textPrimary),
+          const Divider(height: 14, color: AppColors.borderSubtle),
+          _buildZoneRow('Chart Pattern', '${ind.chartPatternName} (${ind.chartPatternBias})', AppColors.gold),
           const Divider(height: 14, color: AppColors.borderSubtle),
           _buildZoneRow('MACD / VWAP / Div', 'MACD ${ind.macdBias} • VWAP ${ind.vwap != null ? '\$${ind.vwap!.toStringAsFixed(2)}' : '-'} (${ind.priceVsVwap}) • ${ind.rsiDivergence}', AppColors.purple),
           if (ind.mmxmNote.isNotEmpty) ...[

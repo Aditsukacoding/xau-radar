@@ -15,6 +15,8 @@ class TvLightweightChartWidget extends StatefulWidget {
   final String activeTimeframe;
   final ValueChanged<String> onTimeframeChanged;
   final TradeSetupModel? tradeSetup;
+  final AnalyzedZoneEntry? previewZone;
+  final VoidCallback? onClearPreviewZone;
   final String feedSource;
 
   const TvLightweightChartWidget({
@@ -24,6 +26,8 @@ class TvLightweightChartWidget extends StatefulWidget {
     required this.activeTimeframe,
     required this.onTimeframeChanged,
     this.tradeSetup,
+    this.previewZone,
+    this.onClearPreviewZone,
     this.feedSource = 'FOREX.com • Spot',
   });
 
@@ -35,14 +39,12 @@ class TvLightweightChartWidget extends StatefulWidget {
 class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
   Color _priceFlashColor = Colors.transparent;
 
-  // Ultra-clean SMC defaults matching clean TradingView layout:
-  // Structure brackets (BOS/MSS/IDM), OB/FVG boxes, Liquidity/OTE brackets, and Setup Position Tool ON;
-  // SNR/Flip & EMA/VWAP available in 1 tap.
   bool _showStructure = true;
   bool _showSmcObFvg = true;
   bool _showOteLiq = true;
   bool _showSetupOverlay = true;
   bool _showSnrFlip = false;
+  bool _showPivotBb = false;
   bool _showEmaVwap = false;
   bool _isLightTheme = false;
 
@@ -143,7 +145,7 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
                               color: const Color(0x6010B981), width: 0.8),
                         ),
                         child: Text(
-                          '${widget.feedSource} • SMC TV',
+                          '${widget.feedSource} • Multi-TV',
                           style: const TextStyle(
                             color: Color(0xFF10B981),
                             fontSize: 9.5,
@@ -155,7 +157,6 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
                       ),
                     ),
                     const SizedBox(width: 6),
-                    // 1-Tap Light SMC / Dark Obsidian Theme Switcher
                     GestureDetector(
                       onTap: () =>
                           setState(() => _isLightTheme = !_isLightTheme),
@@ -280,7 +281,17 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
                     ),
                   ],
                 ),
-                if (widget.tradeSetup != null &&
+                if (widget.previewZone != null)
+                  Row(
+                    children: [
+                      _buildMiniLevelBadge(
+                          'SL', widget.previewZone!.stopLoss, AppColors.bearish),
+                      const SizedBox(width: 4),
+                      _buildMiniLevelBadge('TP1',
+                          widget.previewZone!.takeProfit1, AppColors.bullish),
+                    ],
+                  )
+                else if (widget.tradeSetup != null &&
                     widget.tradeSetup!.entryPrice > 0)
                   Row(
                     children: [
@@ -295,7 +306,7 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
             ),
           ),
 
-          // 3. Interactive Institutional Layer Toggles
+          // 3. Interactive Multi-Technical Layer Toggles
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 2, 14, 8),
             child: SingleChildScrollView(
@@ -324,6 +335,27 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
                     color: AppColors.gold,
                     onTap: () => setState(() => _showOteLiq = !_showOteLiq),
                   ),
+                  const SizedBox(width: 6),
+                  _buildLayerChip(
+                    label: 'Pivot / BB',
+                    active: _showPivotBb,
+                    color: const Color(0xFF38BDF8),
+                    onTap: () => setState(() => _showPivotBb = !_showPivotBb),
+                  ),
+                  const SizedBox(width: 6),
+                  _buildLayerChip(
+                    label: 'SNR / Flip',
+                    active: _showSnrFlip,
+                    color: const Color(0xFF10B981),
+                    onTap: () => setState(() => _showSnrFlip = !_showSnrFlip),
+                  ),
+                  const SizedBox(width: 6),
+                  _buildLayerChip(
+                    label: 'EMA / VWAP',
+                    active: _showEmaVwap,
+                    color: AppColors.purple,
+                    onTap: () => setState(() => _showEmaVwap = !_showEmaVwap),
+                  ),
                   if (widget.tradeSetup != null &&
                       widget.tradeSetup!.entryPrice > 0) ...[
                     const SizedBox(width: 6),
@@ -335,38 +367,69 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
                           () => _showSetupOverlay = !_showSetupOverlay),
                     ),
                   ],
-                  const SizedBox(width: 6),
-                  _buildLayerChip(
-                    label: 'SNR / Flip',
-                    active: _showSnrFlip,
-                    color: AppColors.cyan,
-                    onTap: () => setState(() => _showSnrFlip = !_showSnrFlip),
-                  ),
-                  const SizedBox(width: 6),
-                  _buildLayerChip(
-                    label: 'EMA / VWAP',
-                    active: _showEmaVwap,
-                    color: AppColors.purple,
-                    onTap: () => setState(() => _showEmaVwap = !_showEmaVwap),
-                  ),
                 ],
               ),
             ),
           ),
+
+          // Preview Zone Banner if user clicked a zone card below
+          if (widget.previewZone != null)
+            Container(
+              margin: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: AppColors.gold.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: AppColors.gold.withValues(alpha: 0.45)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(LucideIcons.crosshair, size: 13, color: AppColors.gold),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Preview Zona: ${widget.previewZone!.action} @ \$${widget.previewZone!.entryPrice.toStringAsFixed(2)} • SL -${widget.previewZone!.riskPips.toStringAsFixed(0)}p • ${widget.previewZone!.methods.join(' + ')}',
+                      style: const TextStyle(
+                        color: AppColors.gold,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  GestureDetector(
+                    onTap: widget.onClearPreviewZone,
+                    child: const Text(
+                      'Reset',
+                      style: TextStyle(
+                        color: AppColors.textPrimary,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
           const Divider(height: 1, color: AppColors.borderSubtle),
 
-          // 4. TradingView Lightweight Engine + Time-Anchored SMC Overlay
+          // 4. TradingView Lightweight Engine + Multi-Technical Overlay
           ClipRect(
             child: tv_lw.buildTvLightweightWidget(
               candles: widget.candles,
               indicators: ind,
               tradeSetup: widget.tradeSetup,
+              previewZone: widget.previewZone,
               timeframe: widget.activeTimeframe,
               showStructure: _showStructure,
               showSmcObFvg: _showSmcObFvg,
               showSnrFlip: _showSnrFlip,
               showOteLiq: _showOteLiq,
               showEmaVwap: _showEmaVwap,
+              showPivotBb: _showPivotBb,
               showSetup: _showSetupOverlay,
               isLightTheme: _isLightTheme,
               onTimeframeChanged: widget.onTimeframeChanged,
@@ -375,7 +438,7 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
           ),
           const Divider(height: 1, color: AppColors.borderSubtle),
 
-          // 5. Institutional Telemetry Strip
+          // 5. Institutional + Classical Telemetry Strip (8 Pillars)
           if (ind != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
@@ -399,6 +462,32 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
                             ? AppColors.bearish
                             : AppColors.cyan),
                   ),
+                  if (ind.stochK != null)
+                    _buildMetricPill(
+                      'Stoch: ${ind.stochK!.toStringAsFixed(0)}/${(ind.stochD ?? 50).toStringAsFixed(0)} (${ind.stochSignal})',
+                      ind.stochSignal.contains('OVERSOLD')
+                          ? AppColors.bullish
+                          : (ind.stochSignal.contains('OVERBOUGHT')
+                              ? AppColors.bearish
+                              : AppColors.textMuted),
+                    ),
+                  _buildMetricPill(
+                    'BB: ${ind.bbPosition}',
+                    ind.bbPosition == 'LOWER_BAND'
+                        ? AppColors.bullish
+                        : (ind.bbPosition == 'UPPER_BAND'
+                            ? AppColors.bearish
+                            : AppColors.cyan),
+                  ),
+                  if (ind.chartPatternName != 'CONSOLIDATION')
+                    _buildMetricPill(
+                      'Pattern: ${ind.chartPatternName}',
+                      ind.chartPatternBias == 'BULLISH'
+                          ? AppColors.bullish
+                          : (ind.chartPatternBias == 'BEARISH'
+                              ? AppColors.bearish
+                              : AppColors.gold),
+                    ),
                   _buildMetricPill(
                     '${ind.rangeZone} ${ind.rangePct.toStringAsFixed(0)}%',
                     ind.rangeZone == 'DISCOUNT'
@@ -440,7 +529,7 @@ class _TvLightweightChartWidgetState extends State<TvLightweightChartWidget> {
                   children: [
                     _buildLegendItem('BOS / MSS / IDM', AppColors.textPrimary),
                     _buildLegendItem('Order Block', const Color(0xFF3B82F6)),
-                    _buildLegendItem('EQL / Liq', AppColors.gold),
+                    _buildLegendItem('Pivot / BB', const Color(0xFF38BDF8)),
                     _buildLegendItem('Setup Target', const Color(0xFF06B6D4)),
                   ],
                 ),

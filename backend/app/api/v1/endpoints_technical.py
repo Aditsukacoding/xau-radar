@@ -170,4 +170,9 @@ async def get_technical_indicators(
         macd_vwap_div=calc_res.get("macd_vwap_div"),
         structural_demand_zones=calc_res.get("structural_demand_zones") or [],
         structural_supply_zones=calc_res.get("structural_supply_zones") or [],
+        pivot_points=calc_res.get("pivot_points"),
+        bollinger_bands=calc_res.get("bollinger_bands"),
+        stochastic=calc_res.get("stochastic"),
+        chart_pattern=calc_res.get("chart_pattern"),
+        analyzed_zones=calc_res.get("analyzed_zones") or [],
     )

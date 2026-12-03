@@ -54,12 +54,14 @@ Widget buildTvLightweightWidget({
   required List<PriceCandleModel> candles,
   TechnicalIndicatorsModel? indicators,
   TradeSetupModel? tradeSetup,
+  AnalyzedZoneEntry? previewZone,
   required String timeframe,
   required bool showStructure,
   required bool showSmcObFvg,
   required bool showSnrFlip,
   required bool showOteLiq,
   required bool showEmaVwap,
+  required bool showPivotBb,
   required bool showSetup,
   required bool isLightTheme,
   required ValueChanged<String> onTimeframeChanged,
@@ -90,12 +92,14 @@ Widget buildTvLightweightWidget({
     candles: candles,
     indicators: indicators,
     tradeSetup: tradeSetup,
+    previewZone: previewZone,
     timeframe: timeframe,
     showStructure: showStructure,
     showSmcObFvg: showSmcObFvg,
     showSnrFlip: showSnrFlip,
     showOteLiq: showOteLiq,
     showEmaVwap: showEmaVwap,
+    showPivotBb: showPivotBb,
     showSetup: showSetup,
     isLightTheme: isLightTheme,
   );
@@ -112,12 +116,14 @@ void _dispatchChartData({
   required List<PriceCandleModel> candles,
   required TechnicalIndicatorsModel? indicators,
   required TradeSetupModel? tradeSetup,
+  required AnalyzedZoneEntry? previewZone,
   required String timeframe,
   required bool showStructure,
   required bool showSmcObFvg,
   required bool showSnrFlip,
   required bool showOteLiq,
   required bool showEmaVwap,
+  required bool showPivotBb,
   required bool showSetup,
   required bool isLightTheme,
 }) {
@@ -149,11 +155,13 @@ void _dispatchChartData({
   final String zoneSig = _buildZoneSignature(
     indicators: indicators,
     tradeSetup: tradeSetup,
+    previewZone: previewZone,
     showStructure: showStructure,
     showSmcObFvg: showSmcObFvg,
     showSnrFlip: showSnrFlip,
     showOteLiq: showOteLiq,
     showEmaVwap: showEmaVwap,
+    showPivotBb: showPivotBb,
     showSetup: showSetup,
     isLightTheme: isLightTheme,
   );
@@ -166,11 +174,16 @@ void _dispatchChartData({
 
     final ema9 = showEmaVwap ? _computeEmaSeries(bars, 9) : <Map<String, dynamic>>[];
     final ema21 = showEmaVwap ? _computeEmaSeries(bars, 21) : <Map<String, dynamic>>[];
+    final (bbUpper, bbLower) = showPivotBb
+        ? _computeBollingerSeries(bars, 20, 2.0)
+        : (<Map<String, dynamic>>[], <Map<String, dynamic>>[]);
+
     final brackets = <Map<String, dynamic>>[];
     final zones = <Map<String, dynamic>>[];
     final priceLines = <Map<String, dynamic>>[];
     final Map<String, dynamic>? setupBox = _buildSetupBox(
       tradeSetup: tradeSetup,
+      previewZone: previewZone,
       showSetup: showSetup,
     );
 
@@ -183,11 +196,13 @@ void _dispatchChartData({
       defaultZoneStart: defaultZoneStart,
       indicators: indicators,
       tradeSetup: tradeSetup,
+      previewZone: previewZone,
       showStructure: showStructure,
       showSmcObFvg: showSmcObFvg,
       showSnrFlip: showSnrFlip,
       showOteLiq: showOteLiq,
       showEmaVwap: showEmaVwap,
+      showPivotBb: showPivotBb,
       showSetup: showSetup,
     );
 
@@ -199,6 +214,8 @@ void _dispatchChartData({
       'candles': bars,
       'ema9': ema9,
       'ema21': ema21,
+      'bbUpper': bbUpper,
+      'bbLower': bbLower,
       'brackets': brackets,
       'zones': zones,
       'setupBox': setupBox,
@@ -227,6 +244,11 @@ void _dispatchChartData({
         _cachedFullPayloadMap!['ema9'] = _computeEmaSeries(cachedCandles, 9);
         _cachedFullPayloadMap!['ema21'] = _computeEmaSeries(cachedCandles, 21);
       }
+      if (showPivotBb) {
+        final (u, l) = _computeBollingerSeries(cachedCandles, 20, 2.0);
+        _cachedFullPayloadMap!['bbUpper'] = u;
+        _cachedFullPayloadMap!['bbLower'] = l;
+      }
       _pendingFullPayloadJson = jsonEncode(_cachedFullPayloadMap);
     }
 
@@ -248,8 +270,22 @@ void _dispatchChartData({
 
 Map<String, dynamic>? _buildSetupBox({
   required TradeSetupModel? tradeSetup,
+  required AnalyzedZoneEntry? previewZone,
   required bool showSetup,
 }) {
+  if (previewZone != null && previewZone.entryPrice > 0) {
+    return {
+      'action': previewZone.action,
+      'entry': previewZone.entryPrice,
+      'sl': previewZone.stopLoss,
+      'tp1': previewZone.takeProfit1,
+      'tp2': previewZone.takeProfit2 > 0
+          ? previewZone.takeProfit2
+          : previewZone.takeProfit1,
+      'riskPips': previewZone.riskPips,
+      'rewardPips': previewZone.rewardTp2Pips,
+    };
+  }
   if (!showSetup || tradeSetup == null || tradeSetup.entryPrice <= 0) {
     return null;
   }
@@ -274,11 +310,13 @@ Map<String, dynamic>? _buildSetupBox({
 String _buildZoneSignature({
   required TechnicalIndicatorsModel? indicators,
   required TradeSetupModel? tradeSetup,
+  required AnalyzedZoneEntry? previewZone,
   required bool showStructure,
   required bool showSmcObFvg,
   required bool showSnrFlip,
   required bool showOteLiq,
   required bool showEmaVwap,
+  required bool showPivotBb,
   required bool showSetup,
   required bool isLightTheme,
 }) {
@@ -295,6 +333,7 @@ String _buildZoneSignature({
           '${indicators.supplyZones.map((z) => '${z.low}:${z.high}:${z.startTs}').join(',')}|'
           '${indicators.bullishOte?.low}:${indicators.bullishOte?.high}|'
           '${indicators.bearishOte?.low}:${indicators.bearishOte?.high}|'
+          '${indicators.pivotP}:${indicators.pivotS1}:${indicators.pivotR1}|'
           '${indicators.vwap}';
 
   final setupPart = (tradeSetup == null || tradeSetup.entryPrice <= 0)
@@ -302,7 +341,11 @@ String _buildZoneSignature({
       : '${tradeSetup.action}|${tradeSetup.entryPrice}|${tradeSetup.stopLoss}|'
           '${tradeSetup.takeProfit1}|${tradeSetup.takeProfit2}';
 
-  return '$isLightTheme|$showStructure|$showSmcObFvg|$showSnrFlip|$showOteLiq|$showEmaVwap|$showSetup|$indPart|$setupPart';
+  final prevPart = previewZone == null
+      ? 'noprev'
+      : '${previewZone.action}|${previewZone.entryPrice}|${previewZone.stopLoss}|${previewZone.takeProfit2}';
+
+  return '$isLightTheme|$showStructure|$showSmcObFvg|$showSnrFlip|$showOteLiq|$showEmaVwap|$showPivotBb|$showSetup|$indPart|$setupPart|$prevPart';
 }
 
 List<Map<String, dynamic>> _computeEmaSeries(
@@ -324,6 +367,35 @@ List<Map<String, dynamic>> _computeEmaSeries(
   return out;
 }
 
+(List<Map<String, dynamic>>, List<Map<String, dynamic>>) _computeBollingerSeries(
+  List<Map<String, dynamic>> bars,
+  int period,
+  double mult,
+) {
+  if (bars.length < period) {
+    return (const <Map<String, dynamic>>[], const <Map<String, dynamic>>[]);
+  }
+  final upper = <Map<String, dynamic>>[];
+  final lower = <Map<String, dynamic>>[];
+  for (var i = period - 1; i < bars.length; i++) {
+    double sum = 0.0;
+    for (var j = i - period + 1; j <= i; j++) {
+      sum += (bars[j]['close'] as num).toDouble();
+    }
+    final mean = sum / period;
+    double sq = 0.0;
+    for (var j = i - period + 1; j <= i; j++) {
+      final d = (bars[j]['close'] as num).toDouble() - mean;
+      sq += d * d;
+    }
+    final std = sqrt(sq / period);
+    final t = bars[i]['time'];
+    upper.add({'time': t, 'value': double.parse((mean + mult * std).toStringAsFixed(2))});
+    lower.add({'time': t, 'value': double.parse((mean - mult * std).toStringAsFixed(2))});
+  }
+  return (upper, lower);
+}
+
 void _populateOverlays({
   required List<Map<String, dynamic>> brackets,
   required List<Map<String, dynamic>> zones,
@@ -331,11 +403,13 @@ void _populateOverlays({
   required int defaultZoneStart,
   required TechnicalIndicatorsModel? indicators,
   required TradeSetupModel? tradeSetup,
+  required AnalyzedZoneEntry? previewZone,
   required bool showStructure,
   required bool showSmcObFvg,
   required bool showSnrFlip,
   required bool showOteLiq,
   required bool showEmaVwap,
+  required bool showPivotBb,
   required bool showSetup,
 }) {
   int resolveStart(int? rawTs) =>
@@ -457,7 +531,41 @@ void _populateOverlays({
       }
     }
 
-    // 5. Optional Session VWAP
+    // 5. Optional Classic Pivot Points (P / S1 / R1) when Pivot/BB layer enabled
+    if (showPivotBb) {
+      if (indicators.pivotP != null && indicators.pivotP! > 0) {
+        priceLines.add({
+          'price': indicators.pivotP!,
+          'title': 'Pivot P',
+          'color': 'rgba(243, 201, 120, 0.78)',
+          'lineWidth': 1,
+          'lineStyle': 1,
+          'lineVisible': true,
+        });
+      }
+      if (indicators.pivotS1 != null && indicators.pivotS1! > 0) {
+        priceLines.add({
+          'price': indicators.pivotS1!,
+          'title': 'Pivot S1',
+          'color': 'rgba(56, 189, 248, 0.78)',
+          'lineWidth': 1,
+          'lineStyle': 2,
+          'lineVisible': true,
+        });
+      }
+      if (indicators.pivotR1 != null && indicators.pivotR1! > 0) {
+        priceLines.add({
+          'price': indicators.pivotR1!,
+          'title': 'Pivot R1',
+          'color': 'rgba(251, 146, 60, 0.78)',
+          'lineWidth': 1,
+          'lineStyle': 2,
+          'lineVisible': true,
+        });
+      }
+    }
+
+    // 6. Optional Session VWAP
     if (showEmaVwap && indicators.vwap != null && indicators.vwap! > 0) {
       priceLines.add({
         'price': indicators.vwap!,
@@ -470,14 +578,41 @@ void _populateOverlays({
     }
   }
 
-  // 6. Clean Right-Axis Price Tags for Setup AI (no noisy full-width chart lines)
-  if (showSetup && tradeSetup != null && tradeSetup.entryPrice > 0) {
-    final tpTarget = tradeSetup.takeProfit2 > 0
-        ? tradeSetup.takeProfit2
-        : tradeSetup.takeProfit1;
-    if (tpTarget > 0) {
+  // 7. Highlight selected AnalyzedZoneEntry box if active
+  if (previewZone != null && previewZone.low > 0 && previewZone.high > 0) {
+    zones.add({
+      'low': previewZone.low,
+      'high': previewZone.high,
+      'label': 'ZONA DIPILIH (${previewZone.methods.take(2).join('+')})',
+      'kind': previewZone.action == 'BUY' ? 'OB_BULL' : 'OB_BEAR',
+      'startTime': resolveStart(previewZone.startTs),
+      'dashed': false,
+    });
+  }
+
+  // 8. Clean Right-Axis Price Tags for active Setup or Selected Zone
+  final double? tagEntry = previewZone?.entryPrice ??
+      (showSetup && tradeSetup != null && tradeSetup.entryPrice > 0
+          ? tradeSetup.entryPrice
+          : null);
+  final double? tagSl = previewZone?.stopLoss ??
+      (showSetup && tradeSetup != null && tradeSetup.stopLoss > 0
+          ? tradeSetup.stopLoss
+          : null);
+  final double? tagTp = previewZone != null
+      ? (previewZone.takeProfit2 > 0
+          ? previewZone.takeProfit2
+          : previewZone.takeProfit1)
+      : (showSetup && tradeSetup != null
+          ? (tradeSetup.takeProfit2 > 0
+              ? tradeSetup.takeProfit2
+              : tradeSetup.takeProfit1)
+          : null);
+
+  if (tagEntry != null && tagEntry > 0) {
+    if (tagTp != null && tagTp > 0) {
       priceLines.add({
-        'price': tpTarget,
+        'price': tagTp,
         'title': '',
         'color': '#06B6D4',
         'axisLabelColor': '#06B6D4',
@@ -486,16 +621,16 @@ void _populateOverlays({
       });
     }
     priceLines.add({
-      'price': tradeSetup.entryPrice,
+      'price': tagEntry,
       'title': '',
       'color': '#475569',
       'axisLabelColor': '#475569',
       'axisLabelTextColor': '#FFFFFF',
       'lineVisible': false,
     });
-    if (tradeSetup.stopLoss > 0) {
+    if (tagSl != null && tagSl > 0) {
       priceLines.add({
-        'price': tradeSetup.stopLoss,
+        'price': tagSl,
         'title': '',
         'color': '#0F172A',
         'axisLabelColor': '#0F172A',
@@ -598,6 +733,8 @@ String _buildLightweightHtml() {
   var candleSeries = null;
   var ema9Series = null;
   var ema21Series = null;
+  var bbUpperSeries = null;
+  var bbLowerSeries = null;
   var activePriceLines = [];
   var activeBrackets = [];
   var activeZones = [];
@@ -672,11 +809,11 @@ String _buildLightweightHtml() {
       crosshair: {
         vertLine: {
           color: isLight ? 'rgba(37, 99, 235, 0.45)' : 'rgba(243, 201, 120, 0.45)',
-          labelBackgroundColor: isLight ? '#1E293B' : '#1E293B',
+          labelBackgroundColor: '#1E293B',
         },
         horzLine: {
           color: isLight ? 'rgba(37, 99, 235, 0.45)' : 'rgba(243, 201, 120, 0.45)',
-          labelBackgroundColor: isLight ? '#1E293B' : '#1E293B',
+          labelBackgroundColor: '#1E293B',
         },
       },
       rightPriceScale: {
@@ -863,7 +1000,7 @@ String _buildLightweightHtml() {
     ctx.rect(0, 0, plotW, plotH);
     ctx.clip();
 
-    // LAYER 1: Time-Anchored Rectangular Zones (ORDER BLOCK, FVG, SNR, OTE)
+    // LAYER 1: Time-Anchored Rectangular Zones
     var xEndDefault = xForBarIndex(currentBars.length + 2);
     if (xEndDefault === null) xEndDefault = plotW;
     xEndDefault = Math.min(plotW, xEndDefault);
@@ -923,7 +1060,6 @@ String _buildLightweightHtml() {
         ctx.stroke();
       }
 
-      // Centered italic bold institutional label directly inside zone box (like screenshot)
       var zText = String(z.label || '');
       if (zText.length > 0 && boxW >= 42 && boxH >= 10) {
         ctx.save();
@@ -938,7 +1074,7 @@ String _buildLightweightHtml() {
       }
     }
 
-    // LAYER 2: TradingView Long / Short Position Tool (Setup AI Box)
+    // LAYER 2: TradingView Long / Short Position Tool
     if (activeSetupBox) {
       var sb = activeSetupBox;
       var yEnt = candleSeries.priceToCoordinate(sb.entry);
@@ -955,7 +1091,6 @@ String _buildLightweightHtml() {
         if (bx1 - bx0 < 54) bx0 = Math.max(8, bx1 - 54);
         var bw = Math.max(28, bx1 - bx0);
 
-        // Reward Box (Entry -> TP2, with inner TP1 highlight)
         if (yTp2 !== null && isFinite(yTp2)) {
           var rwTop = Math.min(yEnt, yTp2);
           var rwBot = Math.max(yEnt, yTp2);
@@ -969,7 +1104,6 @@ String _buildLightweightHtml() {
             ctx.fillRect(bx0 + 6, tp1Top, Math.max(12, bw - 6), Math.max(2, tp1Bot - tp1Top));
           }
 
-          // Diagonal dashed trajectory line from entry-left to target-right (exact TV tool look)
           ctx.save();
           ctx.strokeStyle = isLight ? 'rgba(14, 116, 144, 0.65)' : 'rgba(103, 232, 249, 0.70)';
           ctx.lineWidth = 1.0;
@@ -981,7 +1115,6 @@ String _buildLightweightHtml() {
           ctx.restore();
         }
 
-        // Risk Box (Entry -> SL)
         if (ySl !== null && isFinite(ySl)) {
           var rkTop = Math.min(yEnt, ySl);
           var rkBot = Math.max(yEnt, ySl);
@@ -989,7 +1122,6 @@ String _buildLightweightHtml() {
           ctx.fillRect(bx0, rkTop, bw, Math.max(3, rkBot - rkTop));
         }
 
-        // Thin Entry divider line across Setup Box only
         ctx.strokeStyle = isLight ? 'rgba(51, 65, 85, 0.55)' : 'rgba(243, 201, 120, 0.70)';
         ctx.lineWidth = 1;
         ctx.beginPath();
@@ -999,7 +1131,7 @@ String _buildLightweightHtml() {
       }
     }
 
-    // LAYER 3: Clean Time-Anchored SMC & Liquidity Brackets (BOS, MSS, IDM, EQL, EQH, BSL, SSL)
+    // LAYER 3: Clean Time-Anchored SMC & Liquidity Brackets
     var usedTextBoxes = [];
     var lineColor = isLight ? '#334155' : 'rgba(203, 213, 225, 0.80)';
     var textColor = isLight ? '#0F172A' : '#F1F5F9';
@@ -1027,7 +1159,6 @@ String _buildLightweightHtml() {
 
       var tickDir = (b.side === 'below') ? -5 : 5;
 
-      // Crisp thin horizontal connector + end ticks pointing toward candle swing
       ctx.save();
       ctx.strokeStyle = lineColor;
       ctx.lineWidth = 1.1;
@@ -1042,7 +1173,6 @@ String _buildLightweightHtml() {
       }
       ctx.stroke();
 
-      // Centered italic label with halo & simple collision skip
       var bLabel = String(b.label || '');
       ctx.font = 'italic 700 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
       var tw = ctx.measureText(bLabel).width;
@@ -1122,12 +1252,10 @@ String _buildLightweightHtml() {
       applyChartTheme(payload.theme || 'dark');
 
       candleSeries.setData(currentBars);
-      if (ema9Series) {
-        ema9Series.setData(Array.isArray(payload.ema9) ? payload.ema9 : []);
-      }
-      if (ema21Series) {
-        ema21Series.setData(Array.isArray(payload.ema21) ? payload.ema21 : []);
-      }
+      if (ema9Series) ema9Series.setData(Array.isArray(payload.ema9) ? payload.ema9 : []);
+      if (ema21Series) ema21Series.setData(Array.isArray(payload.ema21) ? payload.ema21 : []);
+      if (bbUpperSeries) bbUpperSeries.setData(Array.isArray(payload.bbUpper) ? payload.bbUpper : []);
+      if (bbLowerSeries) bbLowerSeries.setData(Array.isArray(payload.bbLower) ? payload.bbLower : []);
       applyPriceLines(payload.priceLines || []);
       updateHud(null);
 
@@ -1218,6 +1346,24 @@ String _buildLightweightHtml() {
     ema21Series = chart.addLineSeries({
       color: '#38BDF8',
       lineWidth: 1.5,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+    });
+
+    bbUpperSeries = chart.addLineSeries({
+      color: 'rgba(56, 189, 248, 0.55)',
+      lineWidth: 1,
+      lineStyle: 2,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+    });
+
+    bbLowerSeries = chart.addLineSeries({
+      color: 'rgba(56, 189, 248, 0.55)',
+      lineWidth: 1,
+      lineStyle: 2,
       priceLineVisible: false,
       lastValueVisible: false,
       crosshairMarkerVisible: false,

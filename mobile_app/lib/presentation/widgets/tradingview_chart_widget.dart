@@ -1,18 +1,28 @@
-import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../core/constants/app_colors.dart';
+import '../../core/utils/pine_script_generator.dart';
+import '../../data/models/technical_indicators_model.dart';
+import '../../data/models/trade_setup_model.dart';
 import 'tradingview_embed.dart' as tv_embed;
 
 class TradingViewChartWidget extends StatefulWidget {
   final String symbol;
   final String activeTimeframe;
   final ValueChanged<String>? onTimeframeChanged;
+  final TechnicalIndicatorsModel? indicators;
+  final TradeSetupModel? tradeSetup;
+  final AnalyzedZoneEntry? selectedZone;
 
   const TradingViewChartWidget({
     super.key,
     this.symbol = 'FOREXCOM:XAUUSD',
     this.activeTimeframe = '1h',
     this.onTimeframeChanged,
+    this.indicators,
+    this.tradeSetup,
+    this.selectedZone,
   });
 
   @override
@@ -44,6 +54,137 @@ class _TradingViewChartWidgetState extends State<TradingViewChartWidget> {
       });
       widget.onTimeframeChanged?.call(tf);
     }
+  }
+
+  void _openPineScriptModal(BuildContext context) {
+    final code = PineScriptGenerator.generate(
+      symbol: widget.symbol,
+      timeframe: _currentTimeframe,
+      indicators: widget.indicators,
+      tradeSetup: widget.tradeSetup,
+      selectedZone: widget.selectedZone,
+    );
+    bool copied = false;
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF0E121B),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 40,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.2),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        const Icon(LucideIcons.codeXml, color: AppColors.gold, size: 18),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Pine Script v5 (${_currentTimeframe.toUpperCase()})',
+                            style: const TextStyle(
+                              color: AppColors.textPrimary,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () => Navigator.of(sheetCtx).pop(),
+                          icon: const Icon(LucideIcons.x, color: AppColors.textMuted, size: 18),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                      ],
+                    ),
+                    const Text(
+                      'Berisi EMA 9/21/50, Bollinger (20,2), VWAP, Pivot SNR, Order Block, FVG, Fib OTE, BOS/MSS/EQL/BSL, dan Entry/SL/TP untuk TradingView asli:',
+                      style: TextStyle(color: AppColors.textSecondary, fontSize: 11.5, height: 1.35),
+                    ),
+                    const SizedBox(height: 10),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: copied ? AppColors.bullish : AppColors.gold,
+                        foregroundColor: const Color(0xFF0B0E14),
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(11)),
+                      ),
+                      onPressed: () async {
+                        await Clipboard.setData(ClipboardData(text: code));
+                        setModalState(() => copied = true);
+                      },
+                      icon: Icon(copied ? LucideIcons.check : LucideIcons.copy, size: 16),
+                      label: Text(
+                        copied
+                            ? 'Tersalin! Paste ke Pine Editor di TradingView'
+                            : 'Salin Pine Script v5 (1-Klik)',
+                        style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12.5),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceInset,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: AppColors.border),
+                      ),
+                      child: const Text(
+                        'Cara pasang: 1. Buka tradingview.com → 2. Klik tab "Pine Editor" di bagian bawah chart → 3. Hapus teks default, Paste kode ini, lalu klik "Add to chart / Tambahkan ke chart".',
+                        style: TextStyle(color: AppColors.textMuted, fontSize: 10.5, height: 1.35),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: MediaQuery.of(ctx).size.height * 0.34,
+                      ),
+                      child: Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF07090F),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+                        ),
+                        child: SingleChildScrollView(
+                          child: SelectableText(
+                            code,
+                            style: const TextStyle(
+                              color: Color(0xFFBAE6FD),
+                              fontSize: 10.5,
+                              fontFamily: 'monospace',
+                              height: 1.35,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
   }
 
   @override
@@ -135,12 +276,31 @@ class _TradingViewChartWidgetState extends State<TradingViewChartWidget> {
                   ),
                 ),
                 const SizedBox(width: 6),
-                const Text(
-                  'Real-Time',
-                  style: TextStyle(
-                    color: AppColors.textMuted,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
+                InkWell(
+                  onTap: () => _openPineScriptModal(context),
+                  borderRadius: BorderRadius.circular(7),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: AppColors.gold.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(7),
+                      border: Border.all(color: AppColors.gold.withValues(alpha: 0.45), width: 0.9),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(LucideIcons.codeXml, size: 11.5, color: AppColors.gold),
+                        SizedBox(width: 4),
+                        Text(
+                          'Pine Script',
+                          style: TextStyle(
+                            color: AppColors.gold,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ],

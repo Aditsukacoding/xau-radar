@@ -72,6 +72,77 @@ class ChartBracketItem {
   }
 }
 
+class AnalyzedZoneEntry {
+  final String action; // BUY | SELL
+  final String executionType; // INSTANT | LIMIT
+  final String status; // ENTRY NOW | SIAP LIMIT | PANTAU
+  final double price;
+  final double low;
+  final double high;
+  final double entryPrice;
+  final double stopLoss;
+  final double takeProfit1;
+  final double takeProfit2;
+  final double riskPips;
+  final double rewardTp1Pips;
+  final double rewardTp2Pips;
+  final String rrr;
+  final double distancePips;
+  final int score;
+  final List<String> methods;
+  final List<String> confirmations;
+  final String technicalAnalysis;
+  final int? startTs;
+
+  const AnalyzedZoneEntry({
+    required this.action,
+    required this.executionType,
+    required this.status,
+    required this.price,
+    required this.low,
+    required this.high,
+    required this.entryPrice,
+    required this.stopLoss,
+    required this.takeProfit1,
+    required this.takeProfit2,
+    required this.riskPips,
+    required this.rewardTp1Pips,
+    required this.rewardTp2Pips,
+    required this.rrr,
+    required this.distancePips,
+    required this.score,
+    this.methods = const [],
+    this.confirmations = const [],
+    this.technicalAnalysis = '',
+    this.startTs,
+  });
+
+  factory AnalyzedZoneEntry.fromJson(Map<String, dynamic> json) {
+    return AnalyzedZoneEntry(
+      action: json['action']?.toString().toUpperCase() ?? 'BUY',
+      executionType: json['execution_type']?.toString().toUpperCase() ?? 'LIMIT',
+      status: json['status']?.toString().toUpperCase() ?? 'SIAP LIMIT',
+      price: (json['price'] as num?)?.toDouble() ?? 0.0,
+      low: (json['low'] as num?)?.toDouble() ?? 0.0,
+      high: (json['high'] as num?)?.toDouble() ?? 0.0,
+      entryPrice: (json['entry_price'] as num?)?.toDouble() ?? 0.0,
+      stopLoss: (json['stop_loss'] as num?)?.toDouble() ?? 0.0,
+      takeProfit1: (json['take_profit_1'] as num?)?.toDouble() ?? 0.0,
+      takeProfit2: (json['take_profit_2'] as num?)?.toDouble() ?? 0.0,
+      riskPips: (json['risk_pips'] as num?)?.toDouble() ?? 40.0,
+      rewardTp1Pips: (json['reward_tp1_pips'] as num?)?.toDouble() ?? 55.0,
+      rewardTp2Pips: (json['reward_tp2_pips'] as num?)?.toDouble() ?? 110.0,
+      rrr: json['rrr']?.toString() ?? '1 : 2.8',
+      distancePips: (json['distance_pips'] as num?)?.toDouble() ?? 0.0,
+      score: (json['score'] as num?)?.toInt() ?? 75,
+      methods: (json['methods'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? const [],
+      confirmations: (json['confirmations'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? const [],
+      technicalAnalysis: json['technical_analysis']?.toString() ?? '',
+      startTs: (json['start_ts'] as num?)?.toInt(),
+    );
+  }
+}
+
 class TechnicalIndicatorsModel {
   final String symbol;
   final String timeframe;
@@ -130,6 +201,24 @@ class TechnicalIndicatorsModel {
   final double? psychSupport;
   final double? psychResistance;
 
+  // Classic Pivots, Bollinger Bands, Stochastic, Chart Patterns & Per-Zone Analyzed Entries
+  final double? pivotP;
+  final double? pivotR1;
+  final double? pivotR2;
+  final double? pivotS1;
+  final double? pivotS2;
+  final double? bbUpper;
+  final double? bbMiddle;
+  final double? bbLower;
+  final String bbPosition;
+  final double? stochK;
+  final double? stochD;
+  final String stochSignal;
+  final String chartPatternName;
+  final String chartPatternBias;
+  final String chartPatternNote;
+  final List<AnalyzedZoneEntry> analyzedZones;
+
   TechnicalIndicatorsModel({
     required this.symbol,
     required this.timeframe,
@@ -180,6 +269,22 @@ class TechnicalIndicatorsModel {
     this.rsiDivergence = 'NONE',
     this.psychSupport,
     this.psychResistance,
+    this.pivotP,
+    this.pivotR1,
+    this.pivotR2,
+    this.pivotS1,
+    this.pivotS2,
+    this.bbUpper,
+    this.bbMiddle,
+    this.bbLower,
+    this.bbPosition = 'MIDDLE',
+    this.stochK,
+    this.stochD,
+    this.stochSignal = 'NEUTRAL',
+    this.chartPatternName = 'CONSOLIDATION',
+    this.chartPatternBias = 'NEUTRAL',
+    this.chartPatternNote = '',
+    this.analyzedZones = const [],
   });
 
   static List<ChartBracketItem> _parseBrackets(dynamic raw) {
@@ -208,6 +313,18 @@ class TechnicalIndicatorsModel {
     final pd = (json['premium_discount_ote'] as Map<String, dynamic>?) ?? const {};
     final mmxm = (json['mmxm'] as Map<String, dynamic>?) ?? const {};
     final mom = (json['macd_vwap_div'] as Map<String, dynamic>?) ?? const {};
+    final piv = (json['pivot_points'] as Map<String, dynamic>?) ?? const {};
+    final bb = (json['bollinger_bands'] as Map<String, dynamic>?) ?? const {};
+    final stoch = (json['stochastic'] as Map<String, dynamic>?) ?? const {};
+    final pat = (json['chart_pattern'] as Map<String, dynamic>?) ?? const {};
+    final rawAz = json['analyzed_zones'];
+    final analyzedZones = (rawAz is List)
+        ? rawAz
+            .whereType<Map<String, dynamic>>()
+            .map(AnalyzedZoneEntry.fromJson)
+            .where((z) => z.entryPrice > 0 && z.stopLoss > 0)
+            .toList()
+        : const <AnalyzedZoneEntry>[];
 
     final bOteRaw = pd['bullish_ote'];
     final sOteRaw = pd['bearish_ote'];
@@ -268,6 +385,22 @@ class TechnicalIndicatorsModel {
       rsiDivergence: mom['rsi_divergence']?.toString() ?? 'NONE',
       psychSupport: (mom['psych_support'] as num?)?.toDouble(),
       psychResistance: (mom['psych_resistance'] as num?)?.toDouble(),
+      pivotP: (piv['pivot'] as num?)?.toDouble(),
+      pivotR1: (piv['r1'] as num?)?.toDouble(),
+      pivotR2: (piv['r2'] as num?)?.toDouble(),
+      pivotS1: (piv['s1'] as num?)?.toDouble(),
+      pivotS2: (piv['s2'] as num?)?.toDouble(),
+      bbUpper: (bb['upper'] as num?)?.toDouble(),
+      bbMiddle: (bb['middle'] as num?)?.toDouble(),
+      bbLower: (bb['lower'] as num?)?.toDouble(),
+      bbPosition: bb['position']?.toString() ?? 'MIDDLE',
+      stochK: (stoch['k'] as num?)?.toDouble(),
+      stochD: (stoch['d'] as num?)?.toDouble(),
+      stochSignal: stoch['signal']?.toString() ?? 'NEUTRAL',
+      chartPatternName: pat['pattern']?.toString() ?? 'CONSOLIDATION',
+      chartPatternBias: pat['bias']?.toString() ?? 'NEUTRAL',
+      chartPatternNote: pat['note']?.toString() ?? '',
+      analyzedZones: analyzedZones,
     );
   }
 }

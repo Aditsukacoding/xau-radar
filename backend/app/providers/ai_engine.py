@@ -15,14 +15,14 @@ ATURAN MUTLAK INTEGRITAS DATA, PROFIL SNIPER & ZERO-HALLUCINATION:
 2. HUKUM FISIKA TRADING (WAJIB 100% VALID):
    - BUY: `stop_loss < entry_low <= entry_price <= entry_high < take_profit_1 < take_profit_2 < take_profit_3`
    - SELL: `stop_loss > entry_high >= entry_price >= entry_low > take_profit_1 > take_profit_2 > take_profit_3`
-3. ANALISIS TOP-DOWN 7 TIMEFRAME + MULTI-METODOLOGI INSTITUSIONAL (`institutional_technical_suite`):
-   - Gabungkan SEMUA metodologi berikut sebelum memutuskan entry:
-     * **SNR & Flip (SBR/RBS):** Pilih zona S/R fresh atau Flip Support-Become-Resistance / Resistance-Become-Support; HINDARI level yang sudah disentuh terlalu sering (EQH/EQL) karena rawan dijadikan target sweep likuiditas.
-     * **SMC (Smart Money Concepts):** Baca struktur `BOS` / `CHoCH` H1+M15, tunggu di unmitigated **Order Block (OB)** atau unfilled **Fair Value Gap (FVG)**, serta cek **BSL/SSL Liquidity Sweep**. DILARANG melawan `BOS`/`CHoCH` aktif tanpa bukti Sweep + CHoCH balikan!
-     * **MMXM (Market Maker Buy/Sell Model):** Ikuti fase `MMBM` (cari BUY di Discount/SSL Sweep) atau `MMSM` (cari SELL di Premium/BSL Sweep).
-     * **Fibonacci OTE (0.618–0.786) & Premium/Discount:** DILARANG `BUY` di zona `EXTREME PREMIUM (>78%)` atau `SELL` di `EXTREME DISCOUNT (<22%)`.
-     * **MACD + VWAP + RSI Divergence + Multi-TF:** Wajib minimal `3/6` pilar metodologi searah untuk membuka entry; jika konfluensi lemah atau bertentangan (`<2` pilar searah sementara lawan `>=4` pilar), pilih `WAIT`.
-   - Hanya gunakan `WAIT` jika konfluensi bertentangan/cooldown pasca-SL/market choppy `MIXED`, atau ada rilis berita HIGH-IMPACT USD kurang dari 15 menit lagi.
+3. ANALISIS TOP-DOWN 7 TIMEFRAME + 8 PILAR MULTI-TEKNIKAL LENGKAP (`institutional_technical_suite`):
+   - JANGAN terpaku pada satu metode (misal SMC saja)! Gabungkan SEMUA metodologi berikut dan manfaatkan `m15_analyzed_zones` (hasil evaluasi entry otomatis tiap zona):
+     * **SNR & Flip (SBR/RBS):** Zona S/R fresh atau Flip Support-Become-Resistance / Resistance-Become-Support. Hindari level yang disentuh terlalu sering (EQH/EQL) tanpa konfirmasi lain karena rawan sweep.
+     * **Classic Floor Pivots (`P / S1 / S2 / R1 / R2`) & Chart Patterns:** Baca pola harga klasik (`Double Bottom`, `Double Top`, `Break & Retest`, `Engulfing`, `Pinbar/Rejection`) di level Pivot & S/R.
+     * **Bollinger Bands (20, 2σ) & Trend MA (EMA 9/21, SMA 20/50/200):** Gunakan pantulan Upper/Lower Band dan pullback dinamis EMA 21 / SMA 50.
+     * **Oscillator Konfirmasi (RSI 14 + Divergence, Stochastic 14/3 Cross, MACD 12/26/9, Session VWAP):** Cek jenuh beli/jual & momentum silang sebelum eksekusi.
+     * **SMC (`BOS` / `MSS` / `IDM` / `OB` / `FVG`), MMXM (`MMBM`/`MMSM`), & Fibonacci OTE (`0.618–0.786`):** Validasi arah aliran institusional; jangan kejar `BUY` di `EXTREME PREMIUM (>82%)` atau `SELL` di `EXTREME DISCOUNT (<18%)`.
+   - Buka entry whenever minimal `4/8` pilar ATAU konfluensi zona lintas metode di `m15_analyzed_zones` sejalan; pilih `WAIT` hanya bila benar-benar buntu, cooldown pasca-SL, choppy ekstrem `MIXED`, atau ada rilis HIGH-IMPACT USD <15 menit lagi.
 4. PROFIL KEY-ZONE SNIPER SCALPING USER (WAJIB DIPATUHI):
    - Konvensi pip XAU/USD: `10 pips = $1.00` (jadi `30–50 pips = $3.00–$5.00`, `60 pips = $6.00`).
    - **JANGAN MENCARI ZONA TERLALU DEKAT SPOT (< 45 PIPS / RAWAN SWEEP!)**:
@@ -156,6 +156,11 @@ class AIAgentEngine:
                 "premium_discount_ote": h1_tech.get("premium_discount_ote") or m15_tech.get("premium_discount_ote", {}),
                 "mmxm_model": h1_tech.get("mmxm") or m15_tech.get("mmxm", {}),
                 "macd_vwap_divergence": m15_tech.get("macd_vwap_div", {}),
+                "m15_pivot_points": m15_tech.get("pivot_points", {}),
+                "m15_bollinger_bands": m15_tech.get("bollinger_bands", {}),
+                "m15_stochastic": m15_tech.get("stochastic", {}),
+                "m15_chart_pattern": m15_tech.get("chart_pattern", {}),
+                "m15_analyzed_zones": m15_tech.get("analyzed_zones", []),
             },
             "execution_detail": {
                 "m1_trigger": {"trend": m1_tech.get("trend_direction"), "rsi": m1_tech.get("rsi_14"), "ema9": m1_tech.get("ema_9"), "pa": m1_tech.get("price_action")},
@@ -639,7 +644,7 @@ class AIAgentEngine:
         )
 
         sources = [
-            f"Multi-Teknikal: SNR + SMC (BOS/OB/FVG) + MMXM ({meth_conf.get('mmxm_model', 'NEUTRAL')}) + Fib OTE + MACD/VWAP",
+            f"8 Pilar Teknikal: SNR/Flip + Pivot/Pattern + BB/EMA + Stoch/MACD/VWAP + SMC (BOS/OB/FVG) + MMXM ({meth_conf.get('mmxm_model', 'NEUTRAL')}) + OTE",
             f"Perbandingan 7 Timeframe (M1–D1: {align_label}) • ATR M15 {m15.get('atr_pips', 35.0)} pips",
         ]
         if economic_events:
@@ -758,15 +763,19 @@ class AIAgentEngine:
         rng_pct = meth_conf.get("range_pct")
         macd_lbl = str(meth_conf.get("macd_bias") or "")
         vwap_lbl = str(meth_conf.get("vwap_pos") or "")
+        bb_lbl = str(meth_conf.get("bb_position") or "")
+        stoch_lbl = str(meth_conf.get("stoch_signal") or "")
+        pat_lbl = str(meth_conf.get("chart_pattern") or "")
         grade_lbl = str(meth_conf.get("confluence_grade") or "")
 
         suite_summary = ""
-        if smc_m15 or mmxm_lbl:
+        if smc_m15 or mmxm_lbl or bb_lbl:
             suite_summary = (
-                f" Suite Institusional ({grade_lbl}): SMC={smc_m15}, MMXM={mmxm_lbl}, "
+                f" 8 Pilar ({grade_lbl}): SMC={smc_m15}, MMXM={mmxm_lbl}, "
+                f"BB={bb_lbl}, Stoch={stoch_lbl}, Pattern={pat_lbl}, "
                 f"{rng_lbl} ({rng_pct:.0f}%), MACD={macd_lbl}/VWAP={vwap_lbl}."
                 if isinstance(rng_pct, (int, float))
-                else f" Suite Institusional ({grade_lbl}): SMC={smc_m15}, MMXM={mmxm_lbl}, MACD={macd_lbl}."
+                else f" 8 Pilar ({grade_lbl}): SMC={smc_m15}, MMXM={mmxm_lbl}, BB={bb_lbl}, MACD={macd_lbl}."
             )
 
         if htf == itf == ltf and htf in ("BULLISH", "BEARISH"):
@@ -777,37 +786,37 @@ class AIAgentEngine:
         else:
             tf_detail = (
                 f"Top-Down 7 TF: HTF {htf}, ITF {itf}, LTF {ltf}.{suite_summary} "
-                f"Eksekusi {dir_word} disaring lintas metode (SNR + SMC + MMXM + OTE)."
+                f"Eksekusi {dir_word} disaring lintas 8 pilar (SNR + Pivot/Pattern + BB/EMA + Stoch/MACD + SMC + OTE)."
             )
 
         if execution_type == "INSTANT":
-            entry_tag = f"SMC + SNR • {grade_lbl or 'NOW'}"
+            entry_tag = f"MULTI-TEKNIKAL • {grade_lbl or 'NOW'}"
             default_entry_detail = (
-                f"Harga menyentuh zona konfluensi SNR/OB/FVG dengan konfirmasi M1/M5 — "
+                f"Harga menyentuh zona konfluensi SNR/Pivot/OB/FVG/BB dengan konfirmasi M1/M5 — "
                 f"siap eksekusi di {entry_zone} tanpa mengejar harga."
             )
         else:
-            entry_tag = f"OB/FVG/OTE • {grade_lbl or 'LIMIT'}"
+            entry_tag = f"ZONA KONFLUENSI • {grade_lbl or 'LIMIT'}"
             default_entry_detail = (
-                f"Anti-kejar harga: menunggu retest ke zona konfluensi SNR/OB/FVG/OTE {entry_zone} "
+                f"Anti-kejar harga: menunggu retest ke zona konfluensi SNR/Pivot/OB/FVG/BB/OTE {entry_zone} "
                 f"agar SL ketat 30–50p terlindungi di balik struktur."
             )
 
         sl_side = "di bawah" if action == "BUY" else "di atas"
         default_sl_detail = (
-            f"SL ketat di ${stop_loss:.2f} (-{risk_p:.0f} pips) {sl_side} struktur Order Block / swing — "
+            f"SL ketat di ${stop_loss:.2f} (-{risk_p:.0f} pips) {sl_side} struktur zona & swing — "
             f"terjaga di batas Money Management 30–50 pips ({session_name})."
         )
 
-        tp2_hint = f" • {tp2_source_detail}" if tp2_source_detail else " • Liquidity Pool / H1 SNR"
+        tp2_hint = f" • {tp2_source_detail}" if tp2_source_detail else " • Liquidity Pool / Pivot / H1 SNR"
         tp_detail = (
             f"TP1 +{r1_p:.0f}p di ${tp1:.2f} (40% lot, RRR 1:{rrr_tp1} → SL→BEP). "
             f"TP2 ${tp2:.2f} (+{r2_p:.0f}p{tp2_hint} → SL→TP1) & TP3 ${tp3:.2f} (+{r3_p:.0f}p, 20% runner)."
         )
 
         return [
-            {"title": "Konfluensi 7-TF & SMC/MMXM", "tag": short_align, "tone": dir_tone, "detail": tf_detail},
-            {"title": "Zona SNR / OB / FVG / OTE", "tag": entry_tag, "tone": "cyan", "detail": entry_source_detail or default_entry_detail},
+            {"title": "Konfluensi 7-TF & 8 Pilar", "tag": short_align, "tone": dir_tone, "detail": tf_detail},
+            {"title": "Zona SNR / Pivot / OB / BB / OTE", "tag": entry_tag, "tone": "cyan", "detail": entry_source_detail or default_entry_detail},
             {"title": "Proteksi SL Ketat (MM)", "tag": f"-{risk_p:.0f} pips", "tone": "bearish", "detail": sl_source_detail or default_sl_detail},
             {"title": "Target TP1–TP3 & Likuiditas", "tag": f"TP1 +{r1_p:.0f}p • {rrr}", "tone": "bullish", "detail": tp_detail},
         ]
@@ -1094,8 +1103,10 @@ class AIAgentEngine:
                 (
                     z for z in zones
                     if float(z.get("distance_pips", 999)) <= 18.0
-                    and int(z.get("htf_itf_count", 0)) >= 2
-                    and int(z.get("rejections", 0)) >= 2
+                    and (
+                        (int(z.get("htf_itf_count", 0)) >= 2 and int(z.get("rejections", 0)) >= 2)
+                        or (int(z.get("methods_count", 1)) >= 2 and int(z.get("quality_score", 0)) >= 76)
+                    )
                 ),
                 None,
             )
@@ -1109,14 +1120,18 @@ class AIAgentEngine:
                 and (int(z.get("htf_itf_count", 0)) >= 1 or int(z.get("touches", 0)) >= 2)
             ]
             if safe_zones:
-                # Prefer strong multi-methodology zones (SMC OB + FVG + Fib OTE + Flip SNR) at reachable distance
+                # Prefer high-confluence multi-technical zones across ALL methods (SNR, Flip, Pivot, BB, EMA, OB, FVG, OTE)
                 safe_zones.sort(
                     key=lambda z: (
                         int(z.get("quality_score", 70))
-                        + (10 if z.get("has_smc_ob") else 0)
-                        + (7 if z.get("has_fvg") else 0)
-                        + (6 if z.get("has_ote") else 0)
+                        + (int(z.get("methods_count", 1)) * 5)
+                        + (7 if z.get("has_smc_ob") else 0)
+                        + (6 if z.get("has_pivot") else 0)
                         + (6 if z.get("is_flip") else 0)
+                        + (5 if z.get("has_fvg") else 0)
+                        + (5 if z.get("has_ote") else 0)
+                        + (4 if z.get("has_bb") else 0)
+                        + (4 if z.get("has_ema_dyn") else 0)
                         + (6 if int(z.get("htf_itf_count", 0)) >= 2 else 0)
                         + (4 if 60.0 <= float(z.get("distance_pips", 0)) <= 360.0 else 0)
                     ),
@@ -1590,29 +1605,35 @@ class AIAgentEngine:
         align_chk = str(confluence_chk.get("alignment_label") or raw_setup.get("mtf_alignment") or "").upper()
         is_mixed_chop = ("MIXED" in align_chk) or ("3B / 3S" in align_chk)
 
-        # Multi-Methodology Confluence & Anti-Countertrend Gate (SNR + SMC + MMXM + OTE + MACD/VWAP)
+        # Multi-Methodology Confluence & Anti-Countertrend Gate (8 Pilar: SNR, Pivot/Pattern, SMC, OB/FVG, MMXM, OTE, EMA/BB, MACD/VWAP/Stoch)
         meth_chk = confluence_chk.get("methodology_confluence") or {}
+        total_pillars = int(meth_chk.get("total_pillars") or 8)
         bull_pillars = int(meth_chk.get("bullish_pillars") or 0)
         bear_pillars = int(meth_chk.get("bearish_pillars") or 0)
+        strong_opp_thresh = 5 if total_pillars >= 8 else 4
         range_pct = meth_chk.get("range_pct")
         sweep_sig = str(meth_chk.get("sweep_signal") or "NONE")
         smc_m15_ev = str(meth_chk.get("smc_m15") or "")
         mmxm_mdl = str(meth_chk.get("mmxm_model") or "NEUTRAL")
+        stoch_sig = str(meth_chk.get("stoch_signal") or "NEUTRAL")
+        pat_name = str(meth_chk.get("chart_pattern") or "CONSOLIDATION")
+        has_bull_classic_rev = ("OVERSOLD" in stoch_sig) or (pat_name in ("DOUBLE_BOTTOM", "BREAK_AND_RETEST_BULL", "BULLISH_ENGULFING", "BULLISH_REJECTION"))
+        has_bear_classic_rev = ("OVERBOUGHT" in stoch_sig) or (pat_name in ("DOUBLE_TOP", "BREAK_AND_RETEST_BEAR", "BEARISH_ENGULFING", "BEARISH_REJECTION"))
 
         countertrend_blocked = False
         countertrend_reason = ""
         if (bull_pillars + bear_pillars) > 0 and action in ("BUY", "SELL"):
-            if action == "SELL" and bear_pillars < 2 and bull_pillars >= 4 and sweep_sig != "BEARISH_BSL_SWEEP" and "BEARISH" not in smc_m15_ev:
+            if action == "SELL" and bear_pillars < 2 and bull_pillars >= strong_opp_thresh and sweep_sig != "BEARISH_BSL_SWEEP" and "BEARISH" not in smc_m15_ev and not has_bear_classic_rev:
                 countertrend_blocked = True
                 countertrend_reason = (
-                    f"Anti-Countertrend SMC/MMXM aktif: SELL ditahan karena konfluensi mayoritas BULLISH "
-                    f"({bull_pillars}/6 pilar, MMXM={mmxm_mdl}, SMC={smc_m15_ev}) dan belum ada BSL Sweep/Bearish CHoCH."
+                    f"Anti-Countertrend Multi-Teknikal aktif: SELL ditahan karena konfluensi mayoritas BULLISH "
+                    f"({bull_pillars}/{total_pillars} pilar, MMXM={mmxm_mdl}, SMC={smc_m15_ev}) tanpa bukti reversal."
                 )
-            elif action == "BUY" and bull_pillars < 2 and bear_pillars >= 4 and sweep_sig != "BULLISH_SSL_SWEEP" and "BULLISH" not in smc_m15_ev:
+            elif action == "BUY" and bull_pillars < 2 and bear_pillars >= strong_opp_thresh and sweep_sig != "BULLISH_SSL_SWEEP" and "BULLISH" not in smc_m15_ev and not has_bull_classic_rev:
                 countertrend_blocked = True
                 countertrend_reason = (
-                    f"Anti-Countertrend SMC/MMXM aktif: BUY ditahan karena konfluensi mayoritas BEARISH "
-                    f"({bear_pillars}/6 pilar, MMXM={mmxm_mdl}, SMC={smc_m15_ev}) dan belum ada SSL Sweep/Bullish CHoCH."
+                    f"Anti-Countertrend Multi-Teknikal aktif: BUY ditahan karena konfluensi mayoritas BEARISH "
+                    f"({bear_pillars}/{total_pillars} pilar, MMXM={mmxm_mdl}, SMC={smc_m15_ev}) tanpa bukti reversal."
                 )
 
         # Anti-FOMO Premium/Discount guard on INSTANT entries
