@@ -204,7 +204,7 @@ class PostMortemService:
         elif sig.max_favorable_pips >= 40.0:
             primary_code = "PREMATURE_REVERSAL"
             primary_label = "Berbalik Sebelum TP1"
-            lesson = "Dekatkan TP1 ke 1.15–1.25× SL agar 40% lot & BEP lebih cepat diamankan."
+            lesson = "Gunakan TP1 1.2× SL (50% lot) & geser SL ke BEP+5p agar profit cepat terkunci."
         else:
             primary_code = "TREND_BREAKOUT_AGAINST"
             primary_label = "Tembus Tren / Breakout Lawan"
@@ -321,20 +321,21 @@ class PostMortemService:
         # 4. Deeper Outer-Edge Entry Shift (avoid front-edge fills during waterfall sweeps)
         use_outer_edge_entry = (mfe_zero_sls >= 2) or (cause_counts.get("BLIND_KNIFE_CATCH", 0) >= 1) or (cause_counts.get("SWEEP_AND_REVERSE", 0) >= 1)
 
-        # 5. Faster TP1 Lock (easier to reach TP1 & secure BEP during recovery from SL streak)
-        tp1_ratio = 1.20 if consecutive_sl >= 2 else 1.30
+        # 5. Faster TP1 Lock (easier to reach TP1 & secure BEP+5p during recovery)
+        tp1_ratio = 1.15 if consecutive_sl >= 2 else 1.20
 
         active_adjustments: List[str] = [
-            "SL Ketat Terkunci 30–50p (proteksi MM & anti-MC)"
+            "SL Ketat Terkunci 36–50p (proteksi MM & anti-MC)",
+            "Konfirmasi Close M15 (anti-impuls / tidak blind entry)",
+            "Selaras Tren H1+M15 (stop lawan arah utama)",
         ]
         if block_mixed_chop:
-            active_adjustments.append("Filter Anti-Choppy Aktif (tahan WAIT saat 7-TF MIXED)")
+            active_adjustments.append("Filter Anti-Choppy Aktif (tahan WAIT saat H1/M15 bertabrakan)")
         if use_outer_edge_entry:
             active_adjustments.append("Entry Tepi Luar Zona (hindari terjemput candle impuls)")
         if consecutive_sl >= 1:
             active_adjustments.append(f"Cooldown Pasca-SL {cooldown_minutes} menit (anti revenge-entry)")
-        if tp1_ratio <= 1.25:
-            active_adjustments.append("TP1 Cepat (1.20× SL) agar profit 40% & BEP cepat terkunci")
+        active_adjustments.append("TP1 1.2× SL (kunci 50% + SL→BEP+5p)")
 
         if total_sls == 0 and total_wins == 0:
             summary = "Belum ada trade selesai — SL terkunci ketat 30–50p dan sistem siap mencatat & mengevaluasi otomatis begitu ada SL atau TP."

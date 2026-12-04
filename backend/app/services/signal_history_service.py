@@ -63,23 +63,23 @@ class SignalHistoryService:
         floating_pips: float = 0.0,
     ) -> float:
         """
-        Matches our exact 3-tier Sniper lot-management profile:
-        - 40% closed at TP1 (+60p) -> remaining 60% SL shifted to BEP
-        - 40% closed at TP2        -> remaining 20% SL shifted to TP1
+        Matches our calibrated 3-tier Sniper lot-management profile:
+        - 50% closed at TP1 -> remaining 50% SL shifted to BEP+5p
+        - 30% closed at TP2 -> remaining 20% SL shifted to TP1
         - 20% runner closed at TP3
         """
         o = outcome.upper()
         if o == "SL_HIT":
             return round(-abs(risk_pips), 1)
         if o == "TP1_HIT":
-            # 40% locked at TP1, remaining 60% stopped at BEP (0p)
-            return round(0.40 * r1, 1)
+            # 50% locked at TP1, remaining 50% stopped at BEP+5p
+            return round(0.50 * r1 + 0.50 * 5.0, 1)
         if o == "TP2_HIT":
-            # 40% at TP1 + 40% at TP2 + 20% runner trailed out at TP1
-            return round(0.40 * r1 + 0.40 * r2 + 0.20 * r1, 1)
+            # 50% at TP1 + 30% at TP2 + 20% runner trailed out at TP1
+            return round(0.50 * r1 + 0.30 * r2 + 0.20 * r1, 1)
         if o == "TP3_HIT":
-            # Full 3-tier completion: 40% TP1 + 40% TP2 + 20% TP3
-            return round(0.40 * r1 + 0.40 * r2 + 0.20 * r3, 1)
+            # Full 3-tier completion: 50% TP1 + 30% TP2 + 20% TP3
+            return round(0.50 * r1 + 0.30 * r2 + 0.20 * r3, 1)
         if o == "ACTIVE":
             return round(floating_pips, 1)
         return 0.0
@@ -139,15 +139,19 @@ class SignalHistoryService:
         mae_pips = 0.0
         outcome = "ACTIVE" if is_instant else "PENDING_LIMIT"
         is_closed = False
+        impulse_invalidated = False
         closed_at: Optional[datetime] = None
         hit_price: Optional[float] = None
         last_close = curr_price if (curr_price and curr_price > 0) else entry_price
+        bep_price = round(entry_price + 0.50, 2) if is_buy else round(entry_price - 0.50, 2)
 
-        for ts, o, h, l, cl in future_bars:
+        n_future = len(future_bars)
+        for idx, (ts, o, h, l, cl) in enumerate(future_bars):
             last_close = cl
             hours_since_create = (ts - created_utc).total_seconds() / 3600.0
+            bar_is_closed = (idx < n_future - 1) or ((ref_now - ts).total_seconds() >= 840.0)
 
-            # Step 1: Check Limit Order Fill
+            # Step 1: Check Limit Order Fill (STRICTLY closed-candle confirmation, zero blind knife-catch!)
             if not triggered:
                 if hours_since_create > expire_hours:
                     outcome = "EXPIRED"
@@ -156,23 +160,33 @@ class SignalHistoryService:
                     hit_price = cl
                     break
 
-                # Exact entry price touch for limit fill
-                filled = (l <= entry_price) if is_buy else (h >= entry_price)
-                if not filled:
+                if not bar_is_closed:
+                    continue
+
+                # Waterfall/impulse crash straight past SL without rejecting -> invalidated 0p!
+                smashed = (cl <= stop_loss) if is_buy else (cl >= stop_loss)
+                if smashed:
+                    outcome = "EXPIRED"
+                    is_closed = True
+                    impulse_invalidated = True
+                    closed_at = ts
+                    hit_price = cl
+                    break
+
+                # Require closed M15 candle tapping/sweeping zone AND closing cleanly in setup direction
+                if is_buy:
+                    tapped = (l <= entry_price + 1.00) and (l >= stop_loss)
+                    confirmed_close = (cl > o) and (cl >= entry_price - 1.50)
+                else:
+                    tapped = (h >= entry_price - 1.00) and (h <= stop_loss)
+                    confirmed_close = (cl < o) and (cl <= entry_price + 1.50)
+
+                if not (tapped and confirmed_close):
                     continue
 
                 triggered = True
                 triggered_at = ts
                 outcome = "ACTIVE"
-
-                # Conservative same-bar SL check on fill bar
-                if (is_buy and l <= stop_loss) or ((not is_buy) and h >= stop_loss):
-                    mae_pips = max(mae_pips, round(abs(entry_price - stop_loss) * 10.0, 1))
-                    outcome = "SL_HIT"
-                    is_closed = True
-                    closed_at = ts
-                    hit_price = stop_loss
-                    break
                 continue
 
             # Step 2: Track MFE & MAE once filled
@@ -215,15 +229,15 @@ class SignalHistoryService:
                         hit_price = tp3
                         break
             elif not tp2_hit:
-                # SL has shifted to BEP (entry_price) after TP1!
-                bep_touched = (l <= entry_price) if is_buy else (h >= entry_price)
+                # SL has shifted to BEP+5p after TP1!
+                bep_touched = (l <= bep_price) if is_buy else (h >= bep_price)
                 tp2_touched = (h >= tp2) if is_buy else (l <= tp2)
 
                 if bep_touched and not tp2_touched:
                     outcome = "TP1_HIT"
                     is_closed = True
                     closed_at = ts
-                    hit_price = entry_price
+                    hit_price = bep_price
                     break
                 if tp2_touched:
                     tp2_hit = True
@@ -240,7 +254,7 @@ class SignalHistoryService:
                     outcome = "TP1_HIT"
                     is_closed = True
                     closed_at = ts
-                    hit_price = entry_price
+                    hit_price = bep_price
                     break
             else:
                 # TP2 already hit -> remaining 20% runner SL shifted to TP1
@@ -266,7 +280,7 @@ class SignalHistoryService:
                     hit_price = tp3
                     break
 
-        # Step 4: Live spot price check for currently open signals
+        # Step 4: Live spot price check for currently open signals (never blind-fill PENDING_LIMIT on raw tick!)
         if not is_closed and curr_price and curr_price > 0:
             last_close = curr_price
             age_h = (ref_now - created_utc).total_seconds() / 3600.0
@@ -276,18 +290,14 @@ class SignalHistoryService:
                     is_closed = True
                     closed_at = ref_now
                     hit_price = curr_price
-                else:
-                    filled_now = (curr_price <= entry_price) if is_buy else (curr_price >= entry_price)
-                    if filled_now:
-                        triggered = True
-                        triggered_at = ref_now
-                        outcome = "ACTIVE"
             if triggered and not is_closed:
                 if is_buy:
                     mfe_pips = max(mfe_pips, round(max(0.0, (curr_price - entry_price) * 10.0), 1))
                     mae_pips = max(mae_pips, round(max(0.0, (entry_price - curr_price) * 10.0), 1))
                     if not tp1_hit and curr_price <= stop_loss:
                         outcome, is_closed, closed_at, hit_price = "SL_HIT", True, ref_now, stop_loss
+                    elif tp1_hit and (not tp2_hit) and curr_price <= bep_price:
+                        outcome, is_closed, closed_at, hit_price = "TP1_HIT", True, ref_now, bep_price
                     elif curr_price >= tp3:
                         outcome, is_closed, closed_at, hit_price = "TP3_HIT", True, ref_now, tp3
                     elif curr_price >= tp2:
@@ -301,6 +311,8 @@ class SignalHistoryService:
                     mae_pips = max(mae_pips, round(max(0.0, (curr_price - entry_price) * 10.0), 1))
                     if not tp1_hit and curr_price >= stop_loss:
                         outcome, is_closed, closed_at, hit_price = "SL_HIT", True, ref_now, stop_loss
+                    elif tp1_hit and (not tp2_hit) and curr_price >= bep_price:
+                        outcome, is_closed, closed_at, hit_price = "TP1_HIT", True, ref_now, bep_price
                     elif curr_price <= tp3:
                         outcome, is_closed, closed_at, hit_price = "TP3_HIT", True, ref_now, tp3
                     elif curr_price <= tp2:
@@ -338,12 +350,12 @@ class SignalHistoryService:
         elif outcome == "TP1_HIT":
             if is_closed:
                 note = (
-                    f"Terjemput {trig_wib} → TP1 (+{r1:.0f}p) diamankan (40% lot), sisa 60% terkena BEP di ${entry_price:.2f} "
-                    f"pada {close_wib}. Net profit: +{realized:.0f} pips."
+                    f"Terjemput {trig_wib} → TP1 (+{r1:.0f}p) diamankan (50% lot), sisa 50% terkena BEP+5p di ${bep_price:.2f} "
+                    f"pada {close_wib}. Net profit: +{realized:.1f} pips."
                 )
             else:
                 note = (
-                    f"Terjemput {trig_wib} → TP1 (${tp1:.2f}, +{r1:.0f}p) sudah tercapai! SL geser ke BEP, lanjut ke TP2 (${tp2:.2f})."
+                    f"Terjemput {trig_wib} → TP1 (${tp1:.2f}, +{r1:.0f}p) sudah tercapai! SL geser ke BEP+5p (${bep_price:.2f}), lanjut ke TP2 (${tp2:.2f})."
                 )
         elif outcome == "SL_HIT":
             note = (
@@ -351,7 +363,10 @@ class SignalHistoryService:
                 f"(-{risk_pips:.0f} pips). Sempat floating +{mfe_pips:.0f}p sebelum berbalik."
             )
         elif outcome == "EXPIRED":
-            note = f"Zona limit tidak tersentuh harga dalam {int(expire_hours)} jam — setup dibatalkan (tidak terisi, 0 pips)."
+            if impulse_invalidated:
+                note = "Zona limit ditembus candle impuls M15 sebelum konfirmasi close — tidak terisi (0 pips)."
+            else:
+                note = f"Zona limit tidak tersentuh harga dalam {int(expire_hours)} jam — setup dibatalkan (tidak terisi, 0 pips)."
         elif outcome == "ACTIVE":
             sign = "+" if floating_pips >= 0 else ""
             note = f"Terjemput {trig_wib} → Posisi {action} sedang berjalan (floating {sign}{floating_pips:.1f} pips, puncak +{mfe_pips:.0f}p)."
@@ -1001,11 +1016,11 @@ class SignalHistoryService:
             elif z_status == "BEP_EXIT":
                 mapped_outcome = "TP1_HIT"
                 is_closed = True
-                realized = round(abs(float(z.realized_pips or (0.40 * r1_p))), 1)
-                hit_p = entry_p
+                realized = round(abs(float(z.realized_pips or (0.50 * r1_p + 0.50 * 5.0))), 1)
+                hit_p = round(entry_p + 0.50, 2) if act == "BUY" else round(entry_p - 0.50, 2)
                 note = (
-                    f"Zona PATEN {tf_upper} terjemput {trig_wib or '-'} → TP1 (+{r1_p:.0f}p) diamankan, "
-                    f"sisa lot ditutup BEP di ${entry_p:.2f} pada {close_wib or '-'}. Net profit: +{realized:.1f} pips."
+                    f"Zona PATEN {tf_upper} terjemput {trig_wib or '-'} → TP1 (+{r1_p:.0f}p, 50% lot) diamankan, "
+                    f"sisa 50% ditutup BEP+5p di ${hit_p:.2f} pada {close_wib or '-'}. Net profit: +{realized:.1f} pips."
                 )
             elif z_status == "RUNNING_TP1_HIT":
                 mapped_outcome = "TP1_HIT"
@@ -1014,7 +1029,7 @@ class SignalHistoryService:
                 hit_p = tp1_p
                 note = (
                     f"Zona PATEN {tf_upper} terjemput {trig_wib or '-'} → TP1 (${tp1_p:.2f}, +{r1_p:.0f}p) sudah HIT! "
-                    f"SL aman di BEP, posisi berjalan ({realized:+.1f} pips, puncak +{mfe_p:.1f}p) menuju TP2 (${tp2_p:.2f})."
+                    f"50% lot aman & SL di BEP+5p, posisi berjalan ({realized:+.1f} pips, puncak +{mfe_p:.1f}p) menuju TP2 (${tp2_p:.2f})."
                 )
             elif z_status == "RUNNING":
                 mapped_outcome = "ACTIVE"
@@ -1125,37 +1140,88 @@ class SignalHistoryService:
         # 2. Re-evaluate open LIVE signal against latest 15m candles + spot price (45s cache unless force_eval)
         await cls.evaluate_open_signals(db, sym, curr_price=curr_price, force=force_eval)
 
-        # 2b. When user triggers manual Sync, also refresh PATEN locked zones on core timeframes
+        # 2b. When user triggers manual Sync, also refresh PATEN locked zones on core timeframes with MTF context
         if force_eval:
             import asyncio
             from app.services.zone_lock_service import ZoneLockService
-            for lock_tf in ("5m", "15m", "1h"):
-                try:
-                    tf_cs = await asyncio.wait_for(
-                        provider.get_price_candles(symbol=sym, timeframe=lock_tf, count=220),
-                        timeout=4.0,
-                    )
-                    if tf_cs and len(tf_cs) >= 20:
+            try:
+                m5_raw, m15_raw, h1_raw = await asyncio.gather(
+                    asyncio.wait_for(provider.get_price_candles(symbol=sym, timeframe="5m", count=220), timeout=4.5),
+                    asyncio.wait_for(provider.get_price_candles(symbol=sym, timeframe="15m", count=220), timeout=4.5),
+                    asyncio.wait_for(provider.get_price_candles(symbol=sym, timeframe="1h", count=220), timeout=4.5),
+                    return_exceptions=True,
+                )
+
+                def _prep_cs(raw_cs):
+                    if isinstance(raw_cs, list) and len(raw_cs) >= 20:
+                        cs = [dict(c) for c in sorted(raw_cs, key=lambda c: c["timestamp"])]
                         if curr_price > 500.0:
-                            last_c = dict(tf_cs[-1])
+                            last_c = dict(cs[-1])
                             last_c["close"] = curr_price
                             last_c["high"] = max(float(last_c["high"]), curr_price)
                             last_c["low"] = min(float(last_c["low"]), curr_price)
-                            tf_cs = list(tf_cs[:-1]) + [last_c]
-                        tf_calc = TechnicalCalculator.calculate_indicators(tf_cs)
-                        ZoneLockService.sync_and_get_zones(
-                            db=db,
-                            symbol=sym,
-                            timeframe=lock_tf,
-                            candles=tf_cs,
-                            curr_price=float(tf_calc["latest_price"]),
-                            fresh_analyzed_zones=tf_calc.get("analyzed_zones") or [],
-                        )
+                            cs[-1] = last_c
+                        return cs
+                    return []
+
+                m5_cs = _prep_cs(m5_raw)
+                m15_cs = _prep_cs(m15_raw)
+                h1_cs = _prep_cs(h1_raw)
+
+                h1_calc = TechnicalCalculator.calculate_indicators(h1_cs) if len(h1_cs) >= 20 else {}
+                h1_tr = str(h1_calc.get("trend_direction") or "SIDEWAYS").upper() if h1_calc else None
+
+                m15_calc = (
+                    TechnicalCalculator.calculate_indicators(m15_cs, htf_trend=h1_tr)
+                    if len(m15_cs) >= 20
+                    else {}
+                )
+                m15_tr = str(m15_calc.get("trend_direction") or "SIDEWAYS").upper() if m15_calc else None
+
+                if len(m5_cs) >= 20:
+                    m5_htf = (
+                        m15_tr
+                        if (m15_tr and h1_tr and m15_tr == h1_tr and m15_tr in ("BULLISH", "BEARISH"))
+                        else "SIDEWAYS"
+                    )
+                    m5_calc = TechnicalCalculator.calculate_indicators(m5_cs, htf_trend=m5_htf)
+                    ZoneLockService.sync_and_get_zones(
+                        db=db,
+                        symbol=sym,
+                        timeframe="5m",
+                        candles=m5_cs,
+                        curr_price=float(m5_calc["latest_price"]),
+                        fresh_analyzed_zones=m5_calc.get("analyzed_zones") or [],
+                        htf_trend=m5_htf,
+                    )
+
+                if m15_calc:
+                    ZoneLockService.sync_and_get_zones(
+                        db=db,
+                        symbol=sym,
+                        timeframe="15m",
+                        candles=m15_cs,
+                        curr_price=float(m15_calc["latest_price"]),
+                        fresh_analyzed_zones=m15_calc.get("analyzed_zones") or [],
+                        htf_trend=h1_tr,
+                    )
+
+                if h1_calc:
+                    ZoneLockService.sync_and_get_zones(
+                        db=db,
+                        symbol=sym,
+                        timeframe="1h",
+                        candles=h1_cs,
+                        curr_price=float(h1_calc["latest_price"]),
+                        fresh_analyzed_zones=h1_calc.get("analyzed_zones") or [],
+                        htf_trend=h1_tr,
+                        exec_candles=m15_cs if len(m15_cs) >= 20 else None,
+                    )
+            except Exception:
+                try:
+                    db.rollback()
                 except Exception:
-                    try:
-                        db.rollback()
-                    except Exception:
-                        pass
+                    pass
 
         # 3. Query ONLY real-time LIVE records (zero backtest/demo data)
         all_rows = (

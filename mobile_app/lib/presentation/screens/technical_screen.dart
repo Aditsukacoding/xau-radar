@@ -663,9 +663,11 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
                 ? const Color(0xFF10B981)
                 : (z.status == 'ENTRY NOW'
                     ? const Color(0xFF10B981)
-                    : (z.status == 'SIAP LIMIT'
-                        ? AppColors.gold
-                        : AppColors.textMuted));
+                    : (z.status == 'UJI ZONA'
+                        ? AppColors.cyan
+                        : (z.status == 'SIAP LIMIT'
+                            ? AppColors.gold
+                            : AppColors.textMuted)));
             final Color pipsColor =
                 livePips >= 0 ? const Color(0xFF10B981) : AppColors.bearish;
 
@@ -709,71 +711,74 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: sideColor.withValues(alpha: 0.16),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            '${z.action} ${z.executionType}',
-                            style: TextStyle(
-                              color: sideColor,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: statusColor.withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: statusColor.withValues(alpha: 0.40), width: 0.7),
-                          ),
-                          child: Text(
-                            z.status,
-                            style: TextStyle(
-                              color: statusColor,
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                        if (z.isLocked) ...[
-                          const SizedBox(width: 5),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: AppColors.cyan.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: AppColors.cyan.withValues(alpha: 0.35), width: 0.7),
-                            ),
-                            child: const Text(
-                              'PATEN',
-                              style: TextStyle(
-                                color: AppColors.cyan,
-                                fontSize: 9,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ),
-                        ],
-                        const SizedBox(width: 8),
                         Expanded(
-                          child: Text(
-                            'Q=${z.score}/100 • ${z.rrr}',
-                            textAlign: TextAlign.right,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: AppColors.gold,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w800,
-                              fontFamily: 'DMSans',
-                            ),
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 5,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: sideColor.withValues(alpha: 0.16),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  '${z.action} ${z.executionType}',
+                                  style: TextStyle(
+                                    color: sideColor,
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: statusColor.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(color: statusColor.withValues(alpha: 0.40), width: 0.7),
+                                ),
+                                child: Text(
+                                  z.status == 'UJI ZONA' ? 'UJI ZONA • TUNGGU CLOSE' : z.status,
+                                  style: TextStyle(
+                                    color: statusColor,
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                              if (z.isLocked)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.cyan.withValues(alpha: 0.12),
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(color: AppColors.cyan.withValues(alpha: 0.35), width: 0.7),
+                                  ),
+                                  child: const Text(
+                                    'PATEN',
+                                    style: TextStyle(
+                                      color: AppColors.cyan,
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Q=${z.score}/100 • ${z.rrr}',
+                          textAlign: TextAlign.right,
+                          style: const TextStyle(
+                            color: AppColors.gold,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w800,
+                            fontFamily: 'DMSans',
                           ),
                         ),
                       ],
@@ -818,7 +823,7 @@ class _TechnicalScreenState extends State<TechnicalScreen> {
                                       borderRadius: BorderRadius.circular(5),
                                     ),
                                     child: const Text(
-                                      'TP1 HIT • SL→BEP',
+                                      'TP1 HIT • SL→BEP+5p',
                                       style: TextStyle(
                                         color: Color(0xFF10B981),
                                         fontSize: 9,

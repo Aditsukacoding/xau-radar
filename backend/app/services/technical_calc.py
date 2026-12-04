@@ -53,7 +53,10 @@ class TechnicalCalculator:
         }
 
     @staticmethod
-    def calculate_indicators(candles: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def calculate_indicators(
+        candles: List[Dict[str, Any]],
+        htf_trend: Optional[str] = None,
+    ) -> Dict[str, Any]:
         session_info = TechnicalCalculator.detect_active_session()
 
         if not candles or len(candles) < 15:
@@ -163,6 +166,7 @@ class TechnicalCalculator:
             bollinger_bands=bollinger_bands,
             stochastic=stochastic,
             chart_pattern=chart_pattern,
+            htf_trend=htf_trend,
         )
 
         inst_bits = [
@@ -1607,15 +1611,17 @@ class TechnicalCalculator:
         bollinger_bands: Dict[str, Any],
         stochastic: Dict[str, Any],
         chart_pattern: Dict[str, Any],
+        htf_trend: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
         Evaluates EVERY detected zone across all methodologies (SNR/Flip, Classic Pivots, SMC OB/FVG,
         Fib OTE, Bollinger Bands, EMA/SMA dynamic pullbacks) and builds concrete multi-technical
-        ENTRY / SL (locked 30-50p) / TP1 / TP2 plans so the system never relies on SMC alone.
+        ENTRY / SL (locked 30-50p) / TP1 / TP2 plans aligned with HTF trend and closed-candle confirmation.
         """
         # (action, low, high, price, method_tag, base_w, start_ts)
         raw_cands: List[Tuple[str, float, float, float, str, float, int]] = []
         default_ts = TechnicalCalculator._to_unix_sec(candles[max(0, len(candles) - 30)]["timestamp"]) if candles else 0
+        ema_ts = TechnicalCalculator._to_unix_sec(candles[max(0, len(candles) - 21)]["timestamp"]) if candles else default_ts
 
         for z in structural_demands[:4]:
             tag = "Flip RBS" if "FLIP" in str(z.get("zone_type", "")).upper() else "SNR Demand"
@@ -1655,8 +1661,14 @@ class TechnicalCalculator:
         if isinstance(bb_hi, (int, float)) and bb_hi >= latest_price - 1.20:
             raw_cands.append(("SELL", round(bb_hi - 0.55, 2), round(bb_hi + 0.55, 2), round(bb_hi, 2), "BB Upper", 1.7, default_ts))
 
+        ema_aligned_bull = bool(ema_9 and ema_21 and sma_50 and ema_9 > ema_21 > sma_50)
+        ema_aligned_bear = bool(ema_9 and ema_21 and sma_50 and ema_9 < ema_21 < sma_50)
         if isinstance(ema_21, (int, float)):
-            if ema_21 < latest_price - 1.20:
+            if ema_aligned_bull and ema_21 < latest_price + 1.00:
+                raw_cands.append(("BUY", round(ema_21 - 0.70, 2), round(ema_21 + 0.70, 2), round(ema_21, 2), "EMA 21 Trend", 2.35, ema_ts))
+            elif ema_aligned_bear and ema_21 > latest_price - 1.00:
+                raw_cands.append(("SELL", round(ema_21 - 0.70, 2), round(ema_21 + 0.70, 2), round(ema_21, 2), "EMA 21 Trend", 2.35, ema_ts))
+            elif ema_21 < latest_price - 1.20:
                 raw_cands.append(("BUY", round(ema_21 - 0.55, 2), round(ema_21 + 0.55, 2), round(ema_21, 2), "EMA 21", 1.65, default_ts))
             elif ema_21 > latest_price + 1.20:
                 raw_cands.append(("SELL", round(ema_21 - 0.55, 2), round(ema_21 + 0.55, 2), round(ema_21, 2), "EMA 21", 1.65, default_ts))
@@ -1665,6 +1677,17 @@ class TechnicalCalculator:
                 raw_cands.append(("BUY", round(sma_50 - 0.60, 2), round(sma_50 + 0.60, 2), round(sma_50, 2), "SMA 50", 1.60, default_ts))
             elif sma_50 > latest_price + 1.50:
                 raw_cands.append(("SELL", round(sma_50 - 0.60, 2), round(sma_50 + 0.60, 2), round(sma_50, 2), "SMA 50", 1.60, default_ts))
+
+        htf_norm = str(htf_trend or "").upper().strip()
+        if htf_norm in ("BULLISH", "BEARISH"):
+            if htf_norm == trend_direction or trend_direction == "SIDEWAYS":
+                eff_trend = htf_norm
+            else:
+                eff_trend = "CONFLICT"
+        else:
+            eff_trend = trend_direction if trend_direction in ("BULLISH", "BEARISH") else "SIDEWAYS"
+
+        prev_closed_bar = candles[-2] if candles and len(candles) >= 3 else None
 
         # Cluster same-side candidates within $2.20 band
         clusters: List[Dict[str, Any]] = []
@@ -1723,10 +1746,35 @@ class TechnicalCalculator:
                 z_high = round(mid + 0.55, 2)
 
             inside_zone = z_low <= latest_price <= z_high
-            # Rule B: Strict directional separation — must either be inside zone for ENTRY NOW or >= 15p away for LIMIT
-            if action == "BUY" and (not inside_zone) and mid > latest_price - 1.50:
+            prev_closed_confirmed = False
+            if prev_closed_bar is not None:
+                po = float(prev_closed_bar["open"])
+                ph = float(prev_closed_bar["high"])
+                pl = float(prev_closed_bar["low"])
+                pcl = float(prev_closed_bar["close"])
+                prng = max(0.05, ph - pl)
+                pcpos = (pcl - pl) / prng
+                if action == "BUY":
+                    prev_closed_confirmed = (
+                        pl <= z_high + 0.20
+                        and pl >= z_low - 2.80
+                        and pcl >= z_low - 0.20
+                        and pcl > po
+                        and pcpos >= 0.50
+                    )
+                else:
+                    prev_closed_confirmed = (
+                        ph >= z_low - 0.20
+                        and ph <= z_high + 2.80
+                        and pcl <= z_high + 0.20
+                        and pcl < po
+                        and pcpos <= 0.50
+                    )
+
+            # Rule B: Strict directional separation — must either be inside/confirmed at zone or >= 15p away for LIMIT
+            if action == "BUY" and (not inside_zone) and (not (prev_closed_confirmed and latest_price <= z_high + 1.20)) and mid > latest_price - 1.50:
                 continue
-            if action == "SELL" and (not inside_zone) and mid < latest_price + 1.50:
+            if action == "SELL" and (not inside_zone) and (not (prev_closed_confirmed and latest_price >= z_low - 1.20)) and mid < latest_price + 1.50:
                 continue
 
             dist_pips = round(abs(mid - latest_price) * 10.0, 1)
@@ -1736,13 +1784,14 @@ class TechnicalCalculator:
             start_ts = min((x[5] for x in items if x[5] > 0), default=default_ts)
             method_w = sum(x[4] for x in items)
 
-            has_inst_backing = any(m in ("SMC OB", "Flip RBS", "Flip SBR", "Fib OTE", "FVG") for m in methods)
+            has_inst_backing = any(m in ("SMC OB", "Flip RBS", "Flip SBR", "Fib OTE", "FVG", "EMA 21 Trend") for m in methods)
             aligned_with_trend = (
-                (action == "BUY" and (trend_direction == "BULLISH" or smc_bias == "BULLISH"))
-                or (action == "SELL" and (trend_direction == "BEARISH" or smc_bias == "BEARISH"))
+                (action == "BUY" and (eff_trend == "BULLISH" or (eff_trend not in ("BEARISH", "CONFLICT") and (trend_direction == "BULLISH" or smc_bias == "BULLISH"))))
+                or (action == "SELL" and (eff_trend == "BEARISH" or (eff_trend not in ("BULLISH", "CONFLICT") and (trend_direction == "BEARISH" or smc_bias == "BEARISH"))))
             )
+            aligned_eff = (action == "BUY" and eff_trend == "BULLISH") or (action == "SELL" and eff_trend == "BEARISH")
             near_eq_trap = any(abs(mid - lp) <= 1.20 for lp in eq_trap_prices) and not any(
-                m in ("SMC OB", "Flip RBS", "Flip SBR", "Fib OTE") for m in methods
+                m in ("SMC OB", "Flip RBS", "Flip SBR", "Fib OTE", "EMA 21 Trend") for m in methods
             )
 
             # Evaluate full multi-technical confirmations for THIS specific zone
@@ -1804,6 +1853,10 @@ class TechnicalCalculator:
                     score += 2.5
                     confirmations.append("Dekat/Bawah VWAP")
 
+            if "EMA 21 Trend" in methods:
+                score += 6.0
+                confirmations.append("Pullback EMA 9/21/50 Trend")
+
             if 20.0 <= dist_pips <= 280.0:
                 score += 4.0
             elif dist_pips <= 18.0:
@@ -1814,14 +1867,15 @@ class TechnicalCalculator:
 
             q_score = int(round(max(58.0, min(96.0, score))))
 
-            # Directional candlestick/oscillator confirmation required for INSTANT entry
-            dir_confirmed = (
-                (action == "BUY" and (trend_direction == "BULLISH" or str(price_action).startswith("BULLISH") or pat_bias == "BULLISH" or sweep_sig == "BULLISH_SSL_SWEEP" or "OVERSOLD" in stoch_sig))
-                or (action == "SELL" and (trend_direction == "BEARISH" or str(price_action).startswith("BEARISH") or pat_bias == "BEARISH" or sweep_sig == "BEARISH_BSL_SWEEP" or "OVERBOUGHT" in stoch_sig))
-            )
-
-            # Rule C: Strict Readiness Classification (ONLY confirmed executable ENTRY NOW or SIAP LIMIT; skip unconfirmed PANTAU fillers)
-            if inside_zone and len(methods) >= 2 and has_inst_backing and aligned_with_trend and dir_confirmed and (not near_eq_trap) and q_score >= 76:
+            # Strict Closed-Candle ENTRY NOW Gate (requires closed candle tap + aligned rejection close)
+            if (
+                prev_closed_confirmed
+                and (inside_zone or abs(latest_price - mid) <= 1.25)
+                and has_inst_backing
+                and aligned_eff
+                and (not near_eq_trap)
+                and q_score >= 74
+            ):
                 status = "ENTRY NOW"
                 exec_type = "INSTANT"
                 entry_p = round(latest_price, 2)
@@ -1830,7 +1884,7 @@ class TechnicalCalculator:
                 and 15.0 <= dist_pips <= 380.0
                 and (
                     (len(methods) >= 2 and q_score >= 70)
-                    or (has_inst_backing and aligned_with_trend and q_score >= 74)
+                    or (has_inst_backing and aligned_with_trend and q_score >= 72)
                 )
             ):
                 status = "SIAP LIMIT"
@@ -1840,33 +1894,35 @@ class TechnicalCalculator:
             else:
                 continue
 
-            # Rule D: Dynamic Calibrated SL strictly 32.0–50.0 pips ($3.20–$5.00) strictly outside [z_low, z_high]
-            vol_risk = min(4.80, max(3.60, atr_14 * 0.55))
+            # Rule D: Calibrated MM SL strictly within 36.0–50.0 pips ($3.60–$5.00), min 42p when volatile
+            vol_floor = 4.20 if atr_14 >= 4.00 else 3.60
+            vol_cap = 5.00 if atr_14 >= 4.00 else 4.80
+            vol_risk = min(vol_cap, max(vol_floor, atr_14 * 0.65))
             if action == "BUY":
                 tail_risk = (entry_p - z_low) + 1.65
-                risk = round(max(3.20, min(5.00, max(vol_risk, tail_risk))), 2)
+                risk = round(max(vol_floor, min(5.00, max(vol_risk, tail_risk))), 2)
                 sl = round(entry_p - risk, 2)
                 if sl >= z_low - 1.00:
-                    risk = round(min(5.00, (entry_p - z_low) + 1.25), 2)
+                    risk = round(max(vol_floor, min(5.00, (entry_p - z_low) + 1.25)), 2)
                     sl = round(entry_p - risk, 2)
-                tp1 = round(entry_p + max(5.00, round(risk * 1.35, 2)), 2)
+                tp1 = round(entry_p + max(5.00, round(risk * 1.20, 2)), 2)
                 opp_targets = sorted(
-                    [x[2] for x in raw_cands if x[0] == "SELL" and (entry_p + 9.50) <= x[2] <= (entry_p + 25.00)]
+                    [x[2] for x in raw_cands if x[0] == "SELL" and (entry_p + risk * 2.10) <= x[2] <= (entry_p + risk * 3.20)]
                 )
-                tp2 = round(opp_targets[0] - 0.50, 2) if opp_targets else round(entry_p + max(11.00, round(risk * 2.8, 2)), 2)
+                tp2 = round(opp_targets[0] - 0.50, 2) if opp_targets else round(entry_p + max(10.50, round(risk * 2.40, 2)), 2)
             else:
                 tail_risk = (z_high - entry_p) + 1.65
-                risk = round(max(3.20, min(5.00, max(vol_risk, tail_risk))), 2)
+                risk = round(max(vol_floor, min(5.00, max(vol_risk, tail_risk))), 2)
                 sl = round(entry_p + risk, 2)
                 if sl <= z_high + 1.00:
-                    risk = round(min(5.00, (z_high - entry_p) + 1.25), 2)
+                    risk = round(max(vol_floor, min(5.00, (z_high - entry_p) + 1.25)), 2)
                     sl = round(entry_p + risk, 2)
-                tp1 = round(entry_p - max(5.00, round(risk * 1.35, 2)), 2)
+                tp1 = round(entry_p - max(5.00, round(risk * 1.20, 2)), 2)
                 opp_targets = sorted(
-                    [x[2] for x in raw_cands if x[0] == "BUY" and (entry_p - 25.00) <= x[2] <= (entry_p - 9.50)],
+                    [x[2] for x in raw_cands if x[0] == "BUY" and (entry_p - risk * 3.20) <= x[2] <= (entry_p - risk * 2.10)],
                     reverse=True,
                 )
-                tp2 = round(opp_targets[0] + 0.50, 2) if opp_targets else round(entry_p - max(11.00, round(risk * 2.8, 2)), 2)
+                tp2 = round(opp_targets[0] + 0.50, 2) if opp_targets else round(entry_p - max(10.50, round(risk * 2.40, 2)), 2)
 
             r1_p = round(abs(tp1 - entry_p) * 10.0, 1)
             r2_p = round(abs(tp2 - entry_p) * 10.0, 1)
@@ -1877,11 +1933,17 @@ class TechnicalCalculator:
             meth_txt = " + ".join(methods)
             dir_desc = "zona beli (Demand)" if action == "BUY" else "zona jual (Supply)"
             if near_eq_trap:
-                advice_txt = "Waspada sweep likuiditas EQH/EQL — tunggu sweep & reclaim sebelum masuk."
-            elif status == "PANTAU":
-                advice_txt = f"Zona belum cukup konfluensi ({status}) — tunggu konfirmasi rejection/engulfing candle M5/M15 sebelum entry."
+                advice_txt = "Waspada sweep likuiditas EQH/EQL — wajib sweep & reclaim sebelum masuk."
+            elif exec_type == "INSTANT":
+                advice_txt = (
+                    f"Konfirmasi close candle tercapai @ ${entry_p:.2f} | SL ${sl:.2f} (-{risk_p:.0f}p), "
+                    f"TP1 ${tp1:.2f} (+{r1_p:.0f}p, TP1 kunci 50% + SL→BEP+5p), TP2 ${tp2:.2f} (+{r2_p:.0f}p)."
+                )
             else:
-                advice_txt = f"Rekomendasi {action} {exec_type} @ ${entry_p:.2f}, SL ${sl:.2f} (-{risk_p:.0f}p), TP1 ${tp1:.2f} (+{r1_p:.0f}p), TP2 ${tp2:.2f} (+{r2_p:.0f}p)."
+                advice_txt = (
+                    f"Rencana {action} @ ${entry_p:.2f} | Wajib konfirmasi close candle (anti-impuls), "
+                    f"SL ${sl:.2f} (-{risk_p:.0f}p), TP1 ${tp1:.2f} (+{r1_p:.0f}p, TP1 kunci 50% + SL→BEP+5p), TP2 ${tp2:.2f} (+{r2_p:.0f}p)."
+                )
             tech_note = (
                 f"Zona {meth_txt} di ${z_low:.2f}–${z_high:.2f} terdeteksi sebagai {dir_desc}. "
                 f"Konfirmasi: {conf_txt}. {advice_txt}"
@@ -1917,10 +1979,20 @@ class TechnicalCalculator:
         analyzed_buy.sort(key=lambda z: (z["status"] == "ENTRY NOW", z["score"], -z["distance_pips"]), reverse=True)
         analyzed_sell.sort(key=lambda z: (z["status"] == "ENTRY NOW", z["score"], -z["distance_pips"]), reverse=True)
 
-        # Present balanced best zones from both sides (up to 3 BUY + 3 SELL -> max 6 total)
-        picked = analyzed_buy[:3] + analyzed_sell[:3]
+        # Trend-Aligned Filtering (eliminates counter-trend traps against HTF/current TF trend)
+        if eff_trend == "BULLISH":
+            picked = analyzed_buy[:3]
+        elif eff_trend == "BEARISH":
+            picked = analyzed_sell[:3]
+        elif eff_trend == "CONFLICT":
+            strict_buy = [z for z in analyzed_buy if int(z.get("score") or 0) >= 78 and len(z.get("methods") or []) >= 2][:1]
+            strict_sell = [z for z in analyzed_sell if int(z.get("score") or 0) >= 78 and len(z.get("methods") or []) >= 2][:1]
+            picked = strict_buy + strict_sell
+        else:
+            picked = analyzed_buy[:2] + analyzed_sell[:2]
+
         picked.sort(key=lambda z: (z["status"] == "ENTRY NOW", z["score"], -z["distance_pips"]), reverse=True)
-        return picked[:6]
+        return picked[:4]
 
     @staticmethod
     def analyze_mtf_confluence(

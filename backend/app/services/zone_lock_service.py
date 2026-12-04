@@ -9,6 +9,7 @@ after TP1. While RUNNING, live floating pips & MFE update continuously.
 
 import json
 import logging
+import statistics
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
@@ -19,11 +20,53 @@ from app.services.macro_intelligence import MacroIntelligenceService
 logger = logging.getLogger(__name__)
 
 MAX_PER_SIDE = 3
-MAX_TOTAL_ZONES = 6
-DUPLICATE_BAND_USD = 3.50
-SL_COOLDOWN_BAND_USD = 2.00
+MAX_TOTAL_ZONES = 4
+DUPLICATE_BAND_USD = 4.00
+SL_COOLDOWN_BAND_USD = 3.00
 SL_COOLDOWN_MINUTES = 60
 FILL_SPREAD_USD = 0.0
+BEP_LOCK_USD = 0.50
+TP1_LOT_WEIGHT = 0.50
+
+_TF_SECONDS = {
+    "1m": 60,
+    "5m": 300,
+    "15m": 900,
+    "30m": 1800,
+    "1h": 3600,
+    "4h": 14400,
+    "1d": 86400,
+}
+
+
+def _estimate_bar_seconds(
+    bars: List[Tuple[datetime, float, float, float, float]],
+    timeframe: str,
+) -> int:
+    tf_sec = _TF_SECONDS.get(str(timeframe or "").lower())
+    if len(bars) >= 3:
+        deltas = [
+            int((bars[k][0] - bars[k - 1][0]).total_seconds())
+            for k in range(max(1, len(bars) - 20), len(bars))
+            if (bars[k][0] - bars[k - 1][0]).total_seconds() >= 60
+        ]
+        if deltas:
+            return int(statistics.median(deltas))
+    return tf_sec or 900
+
+
+def _is_bar_closed(
+    idx: int,
+    bars: List[Tuple[datetime, float, float, float, float]],
+    now_dt: datetime,
+    bar_sec: int,
+) -> bool:
+    if idx < len(bars) - 1:
+        return True
+    if not bars:
+        return False
+    elapsed = (now_dt - bars[idx][0]).total_seconds()
+    return elapsed >= bar_sec * 0.92
 
 
 def _to_utc(dt: Optional[datetime]) -> Optional[datetime]:
@@ -90,10 +133,15 @@ class ZoneLockService:
         bars: List[Tuple[datetime, float, float, float, float]],
         curr_price: float,
         now_dt: datetime,
+        bar_sec: int = 900,
+        tf: str = "15m",
+        htf_trend: Optional[str] = None,
     ) -> bool:
         """
         Evaluates a single active LockedTechnicalZone chronologically against candles strictly
         after its lock/fill timestamp plus live spot price.
+        Uses closed-candle confirmation before activating PENDING_LIMIT zones (never blind
+        knife-catching into waterfall bars) and trails 50% TP1 with SL locked at BEP+5p.
         Returns True if a significant DB-worthy state change occurred (requiring commit).
         """
         dirty = False
@@ -105,6 +153,8 @@ class ZoneLockService:
         risk_p = float(row.risk_pips or round(abs(entry_p - sl) * 10.0, 1))
         r1_p = float(row.reward_tp1_pips or round(abs(tp1 - entry_p) * 10.0, 1))
         r2_p = float(row.reward_tp2_pips or round(abs(tp2 - entry_p) * 10.0, 1))
+        z_low = float(row.zone_low or (entry_p - 0.55))
+        z_high = float(row.zone_high or (entry_p + 0.55))
 
         # Guard against legacy/corrupted MM bounds
         if entry_p <= 0 or sl <= 0 or risk_p < 29.5 or risk_p > 50.5:
@@ -125,11 +175,11 @@ class ZoneLockService:
             row.closed_at = now_dt
             return True
 
-        # 2. Outside-box INSTANT glitches (triggered outside [zone_low, zone_high]) retire cleanly
+        # 2. Outside-box INSTANT glitches (triggered far outside [zone_low, zone_high]) retire cleanly
         if (
             str(row.execution_type or "").upper() == "INSTANT"
             and row.status in ("RUNNING", "RUNNING_TP1_HIT")
-            and (entry_p < float(row.zone_low or entry_p) - 0.05 or entry_p > float(row.zone_high or entry_p) + 0.05)
+            and (entry_p < z_low - 1.50 or entry_p > z_high + 1.50)
         ):
             row.status = "INVALIDATED"
             row.is_active = False
@@ -145,59 +195,96 @@ class ZoneLockService:
         tp1_utc = _to_utc(row.tp1_hit_at)
         prev_mfe = float(row.max_favorable_pips or 0.0)
 
-        # Phase 1: PENDING_LIMIT -> watch for EXACT touch fill or pre-fill SL invalidation
+        # Stale or counter-trend cleanup for UNFILLED PENDING_LIMIT zones ONLY (never touch RUNNING)
         if row.status == "PENDING_LIMIT":
-            for ts, _, h, l, _ in bars:
+            max_age_h = 8.0 if str(tf).lower() in ("5m", "15m") else 18.0
+            age_h = (now_dt - locked_utc).total_seconds() / 3600.0
+            htf_norm = str(htf_trend or "").upper().strip()
+            counter_flipped = (htf_norm == "BULLISH" and not is_buy) or (htf_norm == "BEARISH" and is_buy)
+            if age_h >= max_age_h or counter_flipped:
+                row.status = "INVALIDATED"
+                row.is_active = False
+                row.filled_at = None
+                row.tp1_hit_at = None
+                row.floating_pips = 0.0
+                row.realized_pips = 0.0
+                row.closed_at = now_dt
+                return True
+
+        # Phase 1: PENDING_LIMIT -> wait for CLOSED-CANDLE confirmation rejection (never blind waterfall fill!)
+        if row.status == "PENDING_LIMIT":
+            for idx, (ts, o, h, l, cl) in enumerate(bars):
                 if ts <= locked_utc:
                     continue
-                touched_sl = (l <= sl) if is_buy else (h >= sl)
-                touched_entry = (l <= entry_p + FILL_SPREAD_USD) if is_buy else (h >= entry_p - FILL_SPREAD_USD)
-                if touched_sl:
-                    row.status = "SL_HIT"
+                if not _is_bar_closed(idx, bars, now_dt, bar_sec):
+                    continue
+
+                # 1a. Waterfall break through zone before confirming -> INVALIDATED with 0p loss!
+                smashed = (
+                    (cl < z_low - 1.20 or (l <= sl and cl <= o))
+                    if is_buy
+                    else (cl > z_high + 1.20 or (h >= sl and cl >= o))
+                )
+                if smashed:
+                    row.status = "INVALIDATED"
                     row.is_active = False
-                    if touched_entry and row.filled_at is None:
-                        row.filled_at = ts
-                        row.realized_pips = round(-abs(risk_p), 1)
-                        row.floating_pips = round(-abs(risk_p), 1)
-                        row.max_adverse_pips = max(float(row.max_adverse_pips or 0.0), round(abs(risk_p), 1))
-                    else:
-                        row.realized_pips = 0.0
-                        row.floating_pips = 0.0
+                    row.filled_at = None
+                    row.tp1_hit_at = None
+                    row.realized_pips = 0.0
+                    row.floating_pips = 0.0
                     row.closed_at = ts
                     return True
-                if touched_entry:
+
+                # 1b. Confirmed rejection / pullback close inside/sweeping the zone
+                rng = max(0.05, h - l)
+                cpos = (cl - l) / rng
+                lo_w = min(o, cl) - l
+                hi_w = h - max(o, cl)
+                if is_buy:
+                    confirmed = (
+                        l <= z_high + 0.25
+                        and l >= z_low - 2.80
+                        and cl >= z_low - 0.20
+                        and cl <= z_high + 4.80
+                        and ((cl > o and cpos >= 0.50) or (lo_w >= 0.35 * rng and cpos >= 0.58))
+                    )
+                else:
+                    confirmed = (
+                        h >= z_low - 0.25
+                        and h <= z_high + 2.80
+                        and cl <= z_high + 0.20
+                        and cl >= z_low - 4.80
+                        and ((cl < o and cpos <= 0.50) or (hi_w >= 0.35 * rng and cpos <= 0.42))
+                    )
+
+                if confirmed:
+                    new_entry = round(cl, 2)
+                    wick_dist = (
+                        ((new_entry - min(l, z_low)) if is_buy else (max(h, z_high) - new_entry)) + 0.60
+                    )
+                    new_risk = round(max(4.20, min(5.00, wick_dist)), 2)
+                    new_sl = round(new_entry - new_risk, 2) if is_buy else round(new_entry + new_risk, 2)
+                    new_tp1 = round(new_entry + new_risk * 1.20, 2) if is_buy else round(new_entry - new_risk * 1.20, 2)
+                    new_tp2 = round(new_entry + new_risk * 2.40, 2) if is_buy else round(new_entry - new_risk * 2.40, 2)
+
+                    risk_p = round(new_risk * 10.0, 1)
+                    r1_p = round(abs(new_tp1 - new_entry) * 10.0, 1)
+                    r2_p = round(abs(new_tp2 - new_entry) * 10.0, 1)
+                    entry_p, sl, tp1, tp2 = new_entry, new_sl, new_tp1, new_tp2
+
+                    row.entry_price = new_entry
+                    row.stop_loss = new_sl
+                    row.take_profit_1 = new_tp1
+                    row.take_profit_2 = new_tp2
+                    row.risk_pips = risk_p
+                    row.reward_tp1_pips = r1_p
+                    row.reward_tp2_pips = r2_p
+                    row.rrr = f"1 : {round(r2_p / max(1.0, risk_p), 1)}"
                     row.status = "RUNNING"
                     row.filled_at = ts
                     filled_utc = ts
                     dirty = True
                     break
-
-            # Live spot check if still pending after historical bars
-            if row.status == "PENDING_LIMIT" and curr_price > 500.0:
-                spot_sl = (curr_price <= sl) if is_buy else (curr_price >= sl)
-                spot_entry = (
-                    (curr_price <= entry_p + FILL_SPREAD_USD)
-                    if is_buy
-                    else (curr_price >= entry_p - FILL_SPREAD_USD)
-                )
-                if spot_sl:
-                    row.status = "SL_HIT"
-                    row.is_active = False
-                    row.closed_at = now_dt
-                    if spot_entry and row.filled_at is None:
-                        row.filled_at = now_dt
-                        row.realized_pips = round(-abs(risk_p), 1)
-                        row.floating_pips = round(-abs(risk_p), 1)
-                        row.max_adverse_pips = max(float(row.max_adverse_pips or 0.0), round(abs(risk_p), 1))
-                    else:
-                        row.realized_pips = 0.0
-                        row.floating_pips = 0.0
-                    return True
-                if spot_entry:
-                    row.status = "RUNNING"
-                    row.filled_at = now_dt
-                    filled_utc = now_dt
-                    dirty = True
 
         # Phase 2: RUNNING -> track MFE/MAE, SL_HIT, TP1 -> RUNNING_TP1_HIT, or TP2_HIT
         if row.status == "RUNNING":
@@ -227,8 +314,9 @@ class ZoneLockService:
                     row.is_active = False
                     row.tp1_hit_at = row.tp1_hit_at or ts
                     row.closed_at = ts
-                    row.realized_pips = round(abs(r2_p), 1)
-                    row.floating_pips = round(abs(r2_p), 1)
+                    full_realized = round(TP1_LOT_WEIGHT * abs(r1_p) + (1.0 - TP1_LOT_WEIGHT) * abs(r2_p), 1)
+                    row.realized_pips = full_realized
+                    row.floating_pips = full_realized
                     return True
                 if tp1_hit:
                     row.status = "RUNNING_TP1_HIT"
@@ -251,8 +339,9 @@ class ZoneLockService:
                     row.is_active = False
                     row.tp1_hit_at = row.tp1_hit_at or now_dt
                     row.closed_at = now_dt
-                    row.realized_pips = round(abs(r2_p), 1)
-                    row.floating_pips = round(abs(r2_p), 1)
+                    full_realized = round(TP1_LOT_WEIGHT * abs(r1_p) + (1.0 - TP1_LOT_WEIGHT) * abs(r2_p), 1)
+                    row.realized_pips = full_realized
+                    row.floating_pips = full_realized
                     row.max_favorable_pips = max(float(row.max_favorable_pips or 0.0), round(abs(r2_p), 1))
                     return True
                 if tp1 > 0 and ((is_buy and curr_price >= tp1) or ((not is_buy) and curr_price <= tp1)):
@@ -261,16 +350,20 @@ class ZoneLockService:
                     tp1_utc = now_dt
                     dirty = True
 
-        # Phase 3: RUNNING_TP1_HIT (SL shifted to BEP = entry_p) -> watch for TP2_HIT or BEP_EXIT
+        # Phase 3: RUNNING_TP1_HIT (50% locked at TP1, SL shifted to BEP+5p) -> watch for TP2_HIT or BEP_EXIT
         if row.status == "RUNNING_TP1_HIT":
             ref_tp1 = tp1_utc or filled_utc or locked_utc
+            bep_price = round(entry_p + BEP_LOCK_USD, 2) if is_buy else round(entry_p - BEP_LOCK_USD, 2)
+            bep_realized = round(TP1_LOT_WEIGHT * abs(r1_p) + (1.0 - TP1_LOT_WEIGHT) * (BEP_LOCK_USD * 10.0), 1)
+            full_realized = round(TP1_LOT_WEIGHT * abs(r1_p) + (1.0 - TP1_LOT_WEIGHT) * abs(r2_p), 1)
+
             for ts, _, h, l, _ in bars:
                 if ts <= ref_tp1:
                     continue
                 fav = max(0.0, ((h - entry_p) if is_buy else (entry_p - l)) * 10.0)
                 row.max_favorable_pips = max(float(row.max_favorable_pips or 0.0), round(fav, 1))
 
-                bep_hit = (l <= entry_p) if is_buy else (h >= entry_p)
+                bep_hit = (l <= bep_price) if is_buy else (h >= bep_price)
                 tp2_hit = (h >= tp2) if (is_buy and tp2 > 0) else ((l <= tp2) if (not is_buy and tp2 > 0) else False)
 
                 # Conservative BEP-first tie-breaker
@@ -278,31 +371,31 @@ class ZoneLockService:
                     row.status = "BEP_EXIT"
                     row.is_active = False
                     row.closed_at = ts
-                    row.realized_pips = round(0.40 * abs(r1_p), 1)
+                    row.realized_pips = bep_realized
                     row.floating_pips = 0.0
                     return True
                 if tp2_hit:
                     row.status = "TP2_HIT"
                     row.is_active = False
                     row.closed_at = ts
-                    row.realized_pips = round(abs(r2_p), 1)
-                    row.floating_pips = round(abs(r2_p), 1)
+                    row.realized_pips = full_realized
+                    row.floating_pips = full_realized
                     return True
 
             if row.status == "RUNNING_TP1_HIT" and curr_price > 500.0:
-                if (is_buy and curr_price <= entry_p) or ((not is_buy) and curr_price >= entry_p):
+                if (is_buy and curr_price <= bep_price) or ((not is_buy) and curr_price >= bep_price):
                     row.status = "BEP_EXIT"
                     row.is_active = False
                     row.closed_at = now_dt
-                    row.realized_pips = round(0.40 * abs(r1_p), 1)
+                    row.realized_pips = bep_realized
                     row.floating_pips = 0.0
                     return True
                 if tp2 > 0 and ((is_buy and curr_price >= tp2) or ((not is_buy) and curr_price <= tp2)):
                     row.status = "TP2_HIT"
                     row.is_active = False
                     row.closed_at = now_dt
-                    row.realized_pips = round(abs(r2_p), 1)
-                    row.floating_pips = round(abs(r2_p), 1)
+                    row.realized_pips = full_realized
+                    row.floating_pips = full_realized
                     row.max_favorable_pips = max(float(row.max_favorable_pips or 0.0), round(abs(r2_p), 1))
                     return True
 
@@ -325,6 +418,12 @@ class ZoneLockService:
             disp_status = "RUNNING"
         elif lock_st == "PANTAU":
             disp_status = "PANTAU"
+        elif (
+            lock_st == "PENDING_LIMIT"
+            and curr_price > 500.0
+            and (float(row.zone_low) - 0.50) <= curr_price <= (float(row.zone_high) + 0.50)
+        ):
+            disp_status = "UJI ZONA"
         else:
             disp_status = "SIAP LIMIT"
 
@@ -398,16 +497,21 @@ class ZoneLockService:
         curr_price: float,
         fresh_analyzed_zones: List[Dict[str, Any]],
         now_utc: Optional[datetime] = None,
+        htf_trend: Optional[str] = None,
+        exec_candles: Optional[List[Dict[str, Any]]] = None,
     ) -> List[Dict[str, Any]]:
         """
-        Synchronizes active locked technical zones for (symbol, timeframe), evaluates fills,
-        SL/TP hits, and floating running pips, retires completed/SL zones, and fills ONLY
-        vacant slots from fresh_analyzed_zones without mutating existing locked zones.
+        Synchronizes active locked technical zones for (symbol, timeframe), evaluates closed-candle
+        confirmations, SL/TP hits, and floating running pips, retires completed/SL/invalidated zones,
+        and fills ONLY vacant slots from trend-aligned fresh_analyzed_zones.
         """
         sym = symbol.upper()
         tf = timeframe.lower()
         now_dt = _to_utc(now_utc) or datetime.now(timezone.utc)
-        bars = _parse_bars(candles)
+        use_exec = exec_candles if (exec_candles and len(exec_candles) >= 10) else candles
+        bars = _parse_bars(use_exec)
+        bar_sec = _estimate_bar_seconds(bars, "15m" if (exec_candles and len(exec_candles) >= 10) else tf)
+        htf_norm = str(htf_trend or "").upper().strip()
 
         cls._ensure_table(db)
 
@@ -438,7 +542,15 @@ class ZoneLockService:
         surviving: List[LockedTechnicalZone] = []
 
         for row in active_rows:
-            if cls._evaluate_zone_lifecycle(row, bars, curr_price, now_dt):
+            if cls._evaluate_zone_lifecycle(
+                row,
+                bars,
+                curr_price,
+                now_dt,
+                bar_sec=bar_sec,
+                tf=tf,
+                htf_trend=htf_norm or None,
+            ):
                 dirty_db = True
             if row.is_active:
                 surviving.append(row)
@@ -465,6 +577,10 @@ class ZoneLockService:
                 break
             c_act = str(cand.get("action") or "BUY").upper()
             if c_act not in ("BUY", "SELL"):
+                continue
+            if htf_norm == "BULLISH" and c_act == "SELL":
+                continue
+            if htf_norm == "BEARISH" and c_act == "BUY":
                 continue
             if c_act == "BUY" and buy_count >= MAX_PER_SIDE:
                 continue

@@ -330,6 +330,23 @@ class AnalysisService:
                                     f"Setup terkunci sebelumnya sudah selesai di candle M15 asli "
                                     f"({lr.outcome} {lr.realized_pips:+.0f}p) — membuka setup baru."
                                 )
+                            elif str(setup.get("status", "")).upper() == "PENDING_LIMIT":
+                                lr_out = str(lr.outcome or "").upper()
+                                if lr_out == "ACTIVE":
+                                    setup["status"] = "ACTIVE"
+                                    setup["status_message"] = (
+                                        f"TERKUNCI • KONFIRMASI CLOSE M15 di ${entry_p:.2f}! Posisi {action} aktif • SL ${sl:.2f} | TP1 ${tp1:.2f}"
+                                    )
+                                    latest.trade_setup_json = json.dumps(setup)
+                                    db.commit()
+                                elif lr_out == "TP1_HIT":
+                                    setup["status"] = "RUNNING_TP1_HIT"
+                                    latest.trade_setup_json = json.dumps(setup)
+                                    db.commit()
+                                elif lr_out == "TP2_HIT":
+                                    setup["status"] = "RUNNING_TP2_HIT"
+                                    latest.trade_setup_json = json.dumps(setup)
+                                    db.commit()
                             break
             except Exception as e:
                 logger.debug(f"[TradeSetupLifecycle] Ledger sync skipped: {e}")
@@ -362,17 +379,17 @@ class AnalysisService:
                 tp2_p_lbl = round(setup.get("reward_tp2_pips", 110.0))
 
                 if exec_type == "LIMIT" and cur_status == "PENDING_LIMIT":
-                    if curr_price >= sl:
+                    if curr_price >= sl + 1.50:
                         should_regenerate = True
-                        reason = f"Zona Supply jebol sebelum terisi — harga (${curr_price:.2f}) menembus SL (${sl:.2f})."
-                    elif curr_price >= entry_p:
-                        # Limit Order filled! Lock ACTIVE tracking
-                        setup["status"] = "ACTIVE"
+                        reason = f"Zona Supply ditembus impuls (${curr_price:.2f}) jauh di atas SL (${sl:.2f})."
+                    elif curr_price >= entry_p - 0.50:
+                        # Zone is being tested live -> NEVER blind-fill unclosed tick; wait for M15 candle close confirmation!
+                        setup["zone_distance_pips"] = 0.0
+                        setup["status"] = "PENDING_LIMIT"
                         setup["status_message"] = (
-                            f"TERKUNCI • LIMIT TERJEMPUT di ${entry_p:.2f}! Posisi SELL aktif • SL ${sl:.2f} | TP1 ${tp1:.2f} (+{tp1_p_lbl}p)"
+                            f"UJI ZONA • Harga menyentuh Key Zone ${entry_p:.2f} — menunggu konfirmasi close candle M15 sebelum aktif!"
                         )
                         latest.trade_setup_json = json.dumps(setup)
-                        db.commit()
                         return latest
                     elif age_hours >= 12.0 or (tp3 > 0 and curr_price <= tp3 - 15.0) or (entry_p - curr_price) > 45.0:
                         should_regenerate = True
@@ -383,7 +400,7 @@ class AnalysisService:
                         setup["status"] = "PENDING_LIMIT"
                         setup["status_message"] = (
                             f"PATEN • Menunggu harga naik +{dist_p:.0f} pips ke Key Zone {setup.get('entry_zone', f'${entry_p:.2f}')} "
-                            f"(terkunci hingga terjemput / SL -${risk_pips_val/10:.1f})"
+                            f"(wajib konfirmasi close M15 • SL -${risk_pips_val/10:.1f})"
                         )
                         # Return updated message in-memory without redundant remote DB UPDATE on plain reload
                         latest.trade_setup_json = json.dumps(setup)
@@ -404,25 +421,26 @@ class AnalysisService:
                         latest.trade_setup_json = json.dumps(setup)
                         return latest
                 elif cur_status == "RUNNING_TP1_HIT":
-                    # TP1 already hit -> SL shifted to BEP (entry_p)
+                    # TP1 already hit (50% lot) -> SL shifted to BEP+5p
+                    bep_sell = round(entry_p - 0.50, 2)
                     if curr_price <= tp3:
                         should_regenerate = True
                         reason = f"Target Maksimal TP3 (${tp3:.2f}) Tercapai! Membuka setup baru."
                     elif curr_price <= tp2 and tp2 > 0:
                         setup["status"] = "RUNNING_TP2_HIT"
                         setup["status_message"] = (
-                            f"TP2 ${tp2:.2f} Hit (+{tp2_p_lbl} pips)! Kunci 80% lot & geser SL ke TP1 (${tp1:.2f}). Runner 20% ke TP3 ${tp3:.2f}."
+                            f"TP2 ${tp2:.2f} Hit (+{tp2_p_lbl} pips)! Kunci 30% TP2 (total 80% aman) & geser SL ke TP1 (${tp1:.2f}). Runner 20% ke TP3 ${tp3:.2f}."
                         )
                         latest.trade_setup_json = json.dumps(setup)
                         db.commit()
                         return latest
-                    elif curr_price >= entry_p:
+                    elif curr_price >= bep_sell:
                         should_regenerate = True
-                        reason = f"Sisa posisi ditutup BEP (${entry_p:.2f}) pasca TP1 Hit (+{tp1_p_lbl}p) — membuka setup baru."
+                        reason = f"Sisa 50% posisi ditutup BEP+5p (${bep_sell:.2f}) pasca TP1 Hit (+{tp1_p_lbl}p) — membuka setup baru."
                     else:
                         pips_diff = round((entry_p - curr_price) * 10.0, 1)
                         setup["status_message"] = (
-                            f"PATEN • TP1 Hit (+{tp1_p_lbl}p) | Floating +{pips_diff:.0f}p • SL aman di BEP (${entry_p:.2f}), menuju TP2 ${tp2:.2f}."
+                            f"PATEN • TP1 Hit (+{tp1_p_lbl}p, 50% lot) | Floating +{pips_diff:.0f}p • SL aman di BEP+5p (${bep_sell:.2f}), menuju TP2 ${tp2:.2f}."
                         )
                         latest.trade_setup_json = json.dumps(setup)
                         return latest
@@ -435,7 +453,7 @@ class AnalysisService:
                 elif curr_price <= tp2 and tp2 > 0:
                     setup["status"] = "RUNNING_TP2_HIT"
                     setup["status_message"] = (
-                        f"TP2 ${tp2:.2f} Hit (+{tp2_p_lbl} pips)! Kunci 80% lot & geser SL ke TP1 (${tp1:.2f}). Runner 20% ke TP3 ${tp3:.2f}."
+                        f"TP2 ${tp2:.2f} Hit (+{tp2_p_lbl} pips)! Kunci 50% TP1 + 30% TP2 & geser SL ke TP1 (${tp1:.2f}). Runner 20% ke TP3 ${tp3:.2f}."
                     )
                     latest.trade_setup_json = json.dumps(setup)
                     db.commit()
@@ -443,7 +461,7 @@ class AnalysisService:
                 elif curr_price <= tp1 and tp1 > 0:
                     setup["status"] = "RUNNING_TP1_HIT"
                     setup["status_message"] = (
-                        f"TP1 ${tp1:.2f} Hit (+{tp1_p_lbl} pips)! Kunci 40% lot & geser SL ke BEP (${entry_p:.2f}). Lanjut ke TP2 ${tp2:.2f}."
+                        f"TP1 ${tp1:.2f} Hit (+{tp1_p_lbl} pips)! Kunci 50% lot & geser SL ke BEP+5p (${entry_p - 0.50:.2f}). Lanjut ke TP2 ${tp2:.2f}."
                     )
                     latest.trade_setup_json = json.dumps(setup)
                     db.commit()
@@ -465,16 +483,17 @@ class AnalysisService:
                 tp2_p_lbl = round(setup.get("reward_tp2_pips", 110.0))
 
                 if exec_type == "LIMIT" and cur_status == "PENDING_LIMIT":
-                    if curr_price <= sl:
+                    if curr_price <= sl - 1.50:
                         should_regenerate = True
-                        reason = f"Zona Demand jebol sebelum terisi — harga (${curr_price:.2f}) menembus SL (${sl:.2f})."
-                    elif curr_price <= entry_p:
-                        setup["status"] = "ACTIVE"
+                        reason = f"Zona Demand ditembus impuls (${curr_price:.2f}) jauh di bawah SL (${sl:.2f})."
+                    elif curr_price <= entry_p + 0.50:
+                        # Zone is being tested live -> NEVER blind-fill unclosed tick; wait for M15 candle close confirmation!
+                        setup["zone_distance_pips"] = 0.0
+                        setup["status"] = "PENDING_LIMIT"
                         setup["status_message"] = (
-                            f"TERKUNCI • LIMIT TERJEMPUT di ${entry_p:.2f}! Posisi BUY aktif • SL ${sl:.2f} | TP1 ${tp1:.2f} (+{tp1_p_lbl}p)"
+                            f"UJI ZONA • Harga menyentuh Key Zone ${entry_p:.2f} — menunggu konfirmasi close candle M15 sebelum aktif!"
                         )
                         latest.trade_setup_json = json.dumps(setup)
-                        db.commit()
                         return latest
                     elif age_hours >= 12.0 or (tp3 > 0 and curr_price >= tp3 + 15.0) or (curr_price - entry_p) > 45.0:
                         should_regenerate = True
@@ -485,7 +504,7 @@ class AnalysisService:
                         setup["status"] = "PENDING_LIMIT"
                         setup["status_message"] = (
                             f"PATEN • Menunggu harga turun -{dist_p:.0f} pips ke Key Zone {setup.get('entry_zone', f'${entry_p:.2f}')} "
-                            f"(terkunci hingga terjemput / SL -${risk_pips_val/10:.1f})"
+                            f"(wajib konfirmasi close M15 • SL -${risk_pips_val/10:.1f})"
                         )
                         # Return updated message in-memory without redundant remote DB UPDATE on plain reload
                         latest.trade_setup_json = json.dumps(setup)
@@ -505,24 +524,25 @@ class AnalysisService:
                         latest.trade_setup_json = json.dumps(setup)
                         return latest
                 elif cur_status == "RUNNING_TP1_HIT":
+                    bep_buy = round(entry_p + 0.50, 2)
                     if curr_price >= tp3:
                         should_regenerate = True
                         reason = f"Target Maksimal TP3 (${tp3:.2f}) Tercapai! Membuka setup baru."
                     elif curr_price >= tp2 and tp2 > 0:
                         setup["status"] = "RUNNING_TP2_HIT"
                         setup["status_message"] = (
-                            f"TP2 ${tp2:.2f} Hit (+{tp2_p_lbl} pips)! Kunci 80% lot & geser SL ke TP1 (${tp1:.2f}). Runner 20% ke TP3 ${tp3:.2f}."
+                            f"TP2 ${tp2:.2f} Hit (+{tp2_p_lbl} pips)! Kunci 30% TP2 (total 80% aman) & geser SL ke TP1 (${tp1:.2f}). Runner 20% ke TP3 ${tp3:.2f}."
                         )
                         latest.trade_setup_json = json.dumps(setup)
                         db.commit()
                         return latest
-                    elif curr_price <= entry_p:
+                    elif curr_price <= bep_buy:
                         should_regenerate = True
-                        reason = f"Sisa posisi ditutup BEP (${entry_p:.2f}) pasca TP1 Hit (+{tp1_p_lbl}p) — membuka setup baru."
+                        reason = f"Sisa 50% posisi ditutup BEP+5p (${bep_buy:.2f}) pasca TP1 Hit (+{tp1_p_lbl}p) — membuka setup baru."
                     else:
                         pips_diff = round((curr_price - entry_p) * 10.0, 1)
                         setup["status_message"] = (
-                            f"PATEN • TP1 Hit (+{tp1_p_lbl}p) | Floating +{pips_diff:.0f}p • SL aman di BEP (${entry_p:.2f}), menuju TP2 ${tp2:.2f}."
+                            f"PATEN • TP1 Hit (+{tp1_p_lbl}p, 50% lot) | Floating +{pips_diff:.0f}p • SL aman di BEP+5p (${bep_buy:.2f}), menuju TP2 ${tp2:.2f}."
                         )
                         latest.trade_setup_json = json.dumps(setup)
                         return latest
@@ -535,7 +555,7 @@ class AnalysisService:
                 elif curr_price >= tp2 and tp2 > 0:
                     setup["status"] = "RUNNING_TP2_HIT"
                     setup["status_message"] = (
-                        f"TP2 ${tp2:.2f} Hit (+{tp2_p_lbl} pips)! Kunci 80% lot & geser SL ke TP1 (${tp1:.2f}). Runner 20% ke TP3 ${tp3:.2f}."
+                        f"TP2 ${tp2:.2f} Hit (+{tp2_p_lbl} pips)! Kunci 50% TP1 + 30% TP2 & geser SL ke TP1 (${tp1:.2f}). Runner 20% ke TP3 ${tp3:.2f}."
                     )
                     latest.trade_setup_json = json.dumps(setup)
                     db.commit()
@@ -543,7 +563,7 @@ class AnalysisService:
                 elif curr_price >= tp1 and tp1 > 0:
                     setup["status"] = "RUNNING_TP1_HIT"
                     setup["status_message"] = (
-                        f"TP1 ${tp1:.2f} Hit (+{tp1_p_lbl} pips)! Kunci 40% lot & geser SL ke BEP (${entry_p:.2f}). Lanjut ke TP2 ${tp2:.2f}."
+                        f"TP1 ${tp1:.2f} Hit (+{tp1_p_lbl} pips)! Kunci 50% lot & geser SL ke BEP+5p (${entry_p + 0.50:.2f}). Lanjut ke TP2 ${tp2:.2f}."
                     )
                     latest.trade_setup_json = json.dumps(setup)
                     db.commit()
